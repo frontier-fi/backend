@@ -147,6 +147,7 @@ describe('apolloErrorLoggerPlugin and formatApolloError', () => {
     it('rejects invalid pagination and minTvl via real resolvers as BAD_USER_INPUT without logging server errors', async () => {
         const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
         const poolFindManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+        const poolCountSpy = vi.spyOn(prisma.prismaPool, 'count').mockResolvedValue(0);
         const eventFindManySpy = vi.spyOn(prisma.prismaPoolEvent, 'findMany').mockResolvedValue([]);
 
         const protection = apolloProtection();
@@ -169,6 +170,17 @@ describe('apolloErrorLoggerPlugin and formatApolloError', () => {
         expect(badAggMinTvl.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
         expect(badAggMinTvl.errors?.[0]?.message).toMatch(/Invalid value for minTvl/i);
 
+        // GraphQLFloat.parseLiteral parses overflow literals like 1e309 to JS Infinity.
+        for (const query of [
+            '{ poolGetPools(where: { minTvl: 1e309 }) { id } }',
+            '{ poolGetPoolsCount(where: { minTvl: 1e309 }) }',
+            '{ aggregatorPools(where: { minTvl: 1e309 }) { id } }',
+        ]) {
+            const overflowMinTvl = await execute(server, { query });
+            expect(overflowMinTvl.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+            expect(overflowMinTvl.errors?.[0]?.message).toMatch(/Invalid value for minTvl/i);
+        }
+
         const badEventsFirst = await execute(server, {
             query: '{ poolEvents(first: -1, where: { chainIn: [SEPOLIA] }) { id } }',
         });
@@ -176,6 +188,7 @@ describe('apolloErrorLoggerPlugin and formatApolloError', () => {
         expect(badEventsFirst.errors?.[0]?.message).toMatch(/Invalid value for first/i);
 
         expect(poolFindManySpy).not.toHaveBeenCalled();
+        expect(poolCountSpy).not.toHaveBeenCalled();
         expect(eventFindManySpy).not.toHaveBeenCalled();
         expect(errorSpy).not.toHaveBeenCalled();
 

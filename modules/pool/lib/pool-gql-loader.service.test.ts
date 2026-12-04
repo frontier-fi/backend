@@ -504,7 +504,7 @@ describe('PoolGqlLoaderService', () => {
                     skip: 0,
                     where: expect.objectContaining({
                         dynamicData: expect.objectContaining({
-                            totalLiquidity: { gt: 0 },
+                            totalLiquidity: { gte: 0 },
                         }),
                         createTime: { gt: 0, lt: 1_700_000_000 },
                     }),
@@ -524,7 +524,35 @@ describe('PoolGqlLoaderService', () => {
                     skip: 0,
                     where: expect.objectContaining({
                         dynamicData: expect.objectContaining({
-                            totalLiquidity: { gt: 1000 },
+                            totalLiquidity: { gte: 1000 },
+                        }),
+                    }),
+                }),
+            );
+        });
+
+        it('uses consistent >= minTvl semantics across textSearch raw SQL and follow-up Prisma query', async () => {
+            const queryRawSpy = vi
+                .spyOn(prisma, '$queryRaw')
+                .mockResolvedValueOnce([{ id: '0x0000000000000000000000000000000000000001' }])
+                .mockResolvedValueOnce([{ count: 1n }]);
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await loader.getPools({ textSearch: 'usdc', where: { chainIn: [Chain.SEPOLIA], minTvl: 0 } });
+            expect(
+                await loader.getPoolsCount({ textSearch: 'usdc', where: { chainIn: [Chain.SEPOLIA], minTvl: 0 } }),
+            ).toBe(1);
+
+            for (const [statement] of queryRawSpy.mock.calls) {
+                const sql = statement as unknown as { strings: string[]; values: unknown[] };
+                expect(sql.strings.join('?')).toContain('d."totalLiquidity" >= ?');
+                expect(sql.values).toContain(0);
+            }
+            expect(findManySpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gte: 0 },
                         }),
                     }),
                 }),
@@ -570,7 +598,7 @@ describe('PoolGqlLoaderService', () => {
                     skip: 0,
                     where: expect.objectContaining({
                         dynamicData: expect.objectContaining({
-                            totalLiquidity: { gt: 0 },
+                            totalLiquidity: { gte: 0 },
                         }),
                     }),
                 }),
@@ -588,7 +616,7 @@ describe('PoolGqlLoaderService', () => {
                     skip: 0,
                     where: expect.objectContaining({
                         dynamicData: expect.objectContaining({
-                            totalLiquidity: { gt: 1000 },
+                            totalLiquidity: { gte: 1000 },
                         }),
                     }),
                 }),

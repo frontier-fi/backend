@@ -3,7 +3,7 @@ import { prisma } from '../../../prisma/prisma-client';
 import { JoinExitEvent, SwapEvent } from '../../../prisma/prisma-types';
 import type { RawQueryClient, SwapStats } from './types';
 import { daysAgo, now } from '../../common/time';
-import { validatePagination } from '../../common/query-validation';
+import { DEFAULT_MAX_SKIP, validateBoundedInt } from '../../common/query-validation';
 import { normalizeAddress } from '../../web3/addresses';
 
 const orderBy: Prisma.PrismaPoolEventOrderByWithRelationInput[] = [
@@ -32,9 +32,8 @@ export const eventsRepository = {
         limit?: number;
         offset?: number;
     }): Promise<(SwapEvent | JoinExitEvent)[]> => {
-        const pagination = validatePagination({ first: limit, skip: offset }, { maxFirst: 1000 });
-        limit = pagination.first ?? 1000;
-        offset = pagination.skip ?? 0;
+        limit = validateBoundedInt(limit, 'limit', 0, 1000) ?? 1000;
+        offset = validateBoundedInt(offset, 'offset', 0, DEFAULT_MAX_SKIP) ?? 0;
 
         const normalizedPoolIds = poolIdIn?.filter(Boolean).map((id) => normalizeAddress(id));
         const normalizedTypes = eventTypeIn?.filter(Boolean);

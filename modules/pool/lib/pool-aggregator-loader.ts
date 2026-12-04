@@ -91,7 +91,7 @@ export class PoolAggregatorLoader {
                 ...(minTvl !== undefined
                     ? {
                           totalLiquidity: {
-                              gt: minTvl,
+                              gte: minTvl,
                           },
                       }
                     : {}),

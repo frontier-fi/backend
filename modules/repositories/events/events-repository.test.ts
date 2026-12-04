@@ -96,9 +96,11 @@ describe('eventsRepository.getEvents', () => {
         const findManySpy = vi.spyOn(prisma.prismaPoolEvent, 'findMany').mockResolvedValue([]);
 
         await expect(eventsRepository.getEvents({ chain: Chain.SEPOLIA, offset: -5 })).rejects.toMatchObject({
+            message: expect.stringMatching(/Invalid value for offset/i),
             extensions: { code: 'BAD_USER_INPUT' },
         });
         await expect(eventsRepository.getEvents({ chain: Chain.SEPOLIA, limit: -1 })).rejects.toMatchObject({
+            message: expect.stringMatching(/Invalid value for limit/i),
             extensions: { code: 'BAD_USER_INPUT' },
         });
 

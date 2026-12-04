@@ -533,7 +533,7 @@ export class PoolGqlLoaderService {
                 ...(minTvl !== undefined
                     ? {
                           totalLiquidity: {
-                              gt: minTvl,
+                              gte: minTvl,
                           },
                       }
                     : {}),
