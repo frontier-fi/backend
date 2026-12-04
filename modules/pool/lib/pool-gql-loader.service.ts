@@ -25,6 +25,7 @@ import { mapHookToGqlHook } from '../../sources/transformers';
 import { GraphQLError } from 'graphql';
 import { mapPoolToken, enrichWithErc4626Data, mapAprItems } from './pool-gql-mapper-helper';
 import { ContentController } from '../../content/content-controller';
+import { validateNonNegativeFloat, validatePagination, validateTimestampRange } from '../../common/query-validation';
 
 const isToken = (text: string) => text.match(/^0x[0-9a-fA-F]{40}$/);
 const isPoolId = (text: string) => isToken(text) || text.match(/^0x[0-9a-fA-F]{64}$/);
@@ -135,19 +136,22 @@ export class PoolGqlLoaderService {
     }
 
     public async getPools(args: QueryPoolGetPoolsArgs): Promise<GqlPoolMinimal[]> {
+        const { first, skip } = validatePagination(args);
+        validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
+        validateTimestampRange(args.where?.createTime, 'createTime');
+
         // only include wallet and staked balances if the query requests it
         // this makes sure that we don't load ALL user balances when we don't filter on userAddress
         // need to support ordering and paging by userbalanceUsd. Need to take care of that here, as the DB does not (and should not) store the usd balance
         if (args.where?.userAddress) {
-            const first = args.first;
-            const skip = args.skip ? args.skip : 0;
-            if (args.orderBy === 'userbalanceUsd') {
-                // we need to retrieve all pools, regardless of paging request as we can't page on a DB level because there is no balance usd stored
-                args.first = undefined;
-                args.skip = undefined;
-            }
+            const effectiveSkip = skip ?? 0;
+            const queryArgs =
+                args.orderBy === 'userbalanceUsd'
+                    ? // we need to retrieve all pools, regardless of paging request as we can't page on a DB level because there is no balance usd stored
+                      { ...args, first: undefined, skip: undefined }
+                    : { ...args, first, skip };
             const pools = await prisma.prismaPool.findMany({
-                ...this.mapQueryArgsToPoolQuery(args),
+                ...this.mapQueryArgsToPoolQuery(queryArgs),
                 include: {
                     ...this.getPoolMinimalInclude(args.where.userAddress),
                 },
@@ -174,7 +178,9 @@ export class PoolGqlLoaderService {
                         (a, b) => b.userBalance!.totalBalanceUsd - a.userBalance!.totalBalanceUsd,
                     );
                 }
-                return first ? sortedPools.slice(skip, skip + first) : sortedPools.slice(skip, undefined);
+                return first !== undefined
+                    ? sortedPools.slice(effectiveSkip, effectiveSkip + first)
+                    : sortedPools.slice(effectiveSkip);
             }
 
             if (args.where.reviewedOnly) {
@@ -195,6 +201,7 @@ export class PoolGqlLoaderService {
         }
 
         const reviewedOnly = args.where?.reviewedOnly;
+        let queryArgs: QueryPoolGetPoolsArgs = args;
 
         // Use full-text search using search_vector
         if (args.textSearch && args.textSearch.trim().length > 0) {
@@ -205,8 +212,8 @@ export class PoolGqlLoaderService {
 
             const searchQuery = sanitiseTextSearch(args.textSearch);
             const likePattern = `%${searchQuery}%`;
-            const limit = Math.min(100, parseInt(`${args.first}`) || 20);
-            const offset = parseInt(`${args.skip}`) || 0;
+            const limit = Math.min(100, first ?? 20);
+            const offset = skip ?? 0;
             const filters = searchFilters(args);
 
             // Use parameterized SQL for the search vector + case-insensitive substring match
@@ -245,20 +252,26 @@ export class PoolGqlLoaderService {
 
             // Use the results to show pools
             const idIn = searchResults.map((r) => r.id);
-            args.where ||= {};
-            args.where.idIn = args.where.idIn
+            const filteredIdIn = args.where?.idIn
                 ? args.where.idIn.map((id) => id.toLowerCase()).filter((id) => idIn.includes(id))
                 : idIn;
-            if (args.where.idIn.length === 0) {
+            if (filteredIdIn.length === 0) {
                 return [];
             }
-            args.textSearch = undefined;
-            args.skip = undefined;
-            args.first = undefined;
+            queryArgs = {
+                ...args,
+                where: {
+                    ...args.where,
+                    idIn: filteredIdIn,
+                },
+                textSearch: undefined,
+                skip: undefined,
+                first: undefined,
+            };
         }
 
         const pools = await prisma.prismaPool.findMany({
-            ...this.mapQueryArgsToPoolQuery(args),
+            ...this.mapQueryArgsToPoolQuery(queryArgs),
             include: this.getPoolInclude(),
         });
 
@@ -317,6 +330,10 @@ export class PoolGqlLoaderService {
     }
 
     public async getPoolsCount(args: QueryPoolGetPoolsArgs): Promise<number> {
+        validatePagination(args);
+        validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
+        validateTimestampRange(args.where?.createTime, 'createTime');
+
         if (args.textSearch && args.textSearch.trim().length > 0) {
             const searchQuery = sanitiseTextSearch(args.textSearch);
             const likePattern = `%${searchQuery}%`;
@@ -381,12 +398,15 @@ export class PoolGqlLoaderService {
     }
 
     private mapQueryArgsToPoolQuery(args: QueryPoolGetPoolsArgs): Prisma.PrismaPoolFindManyArgs {
+        const { first, skip } = validatePagination(args);
+        const minTvl = validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
+        const createTime = validateTimestampRange(args.where?.createTime, 'createTime');
         const orderBy = getOrderBy(args);
         const userAddress = args.where?.userAddress;
 
         const baseQuery: Prisma.PrismaPoolFindManyArgs = {
-            take: args.first || undefined,
-            skip: args.skip || undefined,
+            take: first,
+            skip,
             orderBy,
         };
 
@@ -408,7 +428,7 @@ export class PoolGqlLoaderService {
             };
         }
 
-        const where = args.where || {};
+        const where = { ...(args.where || {}) };
         let textSearch: Prisma.StringFilter | undefined;
         if (args.textSearch && isPoolId(args.textSearch)) {
             where.idIn = [args.textSearch];
@@ -510,9 +530,13 @@ export class PoolGqlLoaderService {
                 totalSharesNum: {
                     gt: 0.000000000001,
                 },
-                totalLiquidity: {
-                    gt: where?.minTvl || undefined,
-                },
+                ...(minTvl !== undefined
+                    ? {
+                          totalLiquidity: {
+                              gt: minTvl,
+                          },
+                      }
+                    : {}),
             },
             chain: {
                 in: where?.chainIn || undefined,
@@ -525,10 +549,14 @@ export class PoolGqlLoaderService {
                 in: where?.poolTypeIn || undefined,
                 notIn: where?.poolTypeNotIn || undefined,
             },
-            createTime: {
-                gt: where?.createTime?.gt || undefined,
-                lt: where?.createTime?.lt || undefined,
-            },
+            ...(createTime && (createTime.gt !== undefined || createTime.lt !== undefined)
+                ? {
+                      createTime: {
+                          ...(createTime.gt !== undefined ? { gt: createTime.gt } : {}),
+                          ...(createTime.lt !== undefined ? { lt: createTime.lt } : {}),
+                      },
+                  }
+                : {}),
             id: {
                 in: where?.idIn?.map((id) => id.toLowerCase()) || undefined,
                 notIn: where?.idNotIn?.map((id) => id.toLowerCase()) || undefined,
@@ -868,8 +896,9 @@ const searchFilters = (args: QueryPoolGetPoolsArgs): Prisma.Sql => {
         );
     }
 
-    if (args.where?.minTvl !== undefined && args.where?.minTvl !== null) {
-        conditions.push(Prisma.sql`d."totalLiquidity" >= ${args.where.minTvl}`);
+    const minTvl = validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
+    if (minTvl !== undefined) {
+        conditions.push(Prisma.sql`d."totalLiquidity" >= ${minTvl}`);
     }
 
     return Prisma.join(conditions, ' AND ');

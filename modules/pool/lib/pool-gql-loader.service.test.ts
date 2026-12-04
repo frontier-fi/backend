@@ -363,4 +363,236 @@ describe('PoolGqlLoaderService', () => {
         expect(minimal.categories).toEqual(['BOOSTED', 'BOOSTED_AAVE', 'INCENTIVIZED']);
         expect(minimal.tags).toEqual(['BOOSTED', 'BOOSTED_AAVE', 'INCENTIVIZED', 'CUSTOM_UNLISTED_TAG']);
     });
+
+    describe('input validation', () => {
+        it.each([
+            ['negative skip', { skip: -5 }],
+            ['negative first', { first: -1 }],
+            ['excessive first', { first: 1001 }],
+            ['excessive skip', { skip: 100_001 }],
+            ['negative minTvl', { where: { minTvl: -10 } }],
+            ['NaN minTvl', { where: { minTvl: Number.NaN } }],
+            ['Infinity minTvl', { where: { minTvl: Number.POSITIVE_INFINITY } }],
+            ['negative createTime.gt', { where: { createTime: { gt: -1 } } }],
+            ['overflow createTime.lt', { where: { createTime: { lt: 2_147_483_648 } } }],
+        ])(
+            'rejects %s in getPools and getPoolsCount with BAD_USER_INPUT before hitting Prisma',
+            async (_label, args) => {
+                const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+                const countSpy = vi.spyOn(prisma.prismaPool, 'count').mockResolvedValue(0);
+                const queryRawSpy = vi.spyOn(prisma, '$queryRaw').mockResolvedValue([]);
+
+                await expect(loader.getPools(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+                await expect(loader.getPoolsCount(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+
+                expect(findManySpy).not.toHaveBeenCalled();
+                expect(countSpy).not.toHaveBeenCalled();
+                expect(queryRawSpy).not.toHaveBeenCalled();
+            },
+        );
+
+        it('rejects negative skip/first and invalid minTvl on textSearch paths without running raw SQL', async () => {
+            const queryRawSpy = vi.spyOn(prisma, '$queryRaw').mockResolvedValue([]);
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            for (const args of [
+                { textSearch: 'usdc', skip: -5 },
+                { textSearch: 'usdc', first: -1 },
+                { textSearch: 'usdc', where: { minTvl: -10 } },
+                { textSearch: 'usdc', where: { minTvl: Number.POSITIVE_INFINITY } },
+            ]) {
+                await expect(loader.getPools(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+                await expect(loader.getPoolsCount(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+            }
+
+            expect(queryRawSpy).not.toHaveBeenCalled();
+            expect(findManySpy).not.toHaveBeenCalled();
+        });
+
+        it('validates pagination on userbalanceUsd in-memory slicing and handles first: 0', async () => {
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+            const userAddress = '0x00000000000000000000000000000000000000aa';
+
+            await expect(
+                loader.getPools({
+                    skip: -5,
+                    orderBy: 'userbalanceUsd',
+                    where: { userAddress },
+                }),
+            ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+            await expect(
+                loader.getPools({
+                    first: -1,
+                    orderBy: 'userbalanceUsd',
+                    where: { userAddress },
+                }),
+            ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+            expect(findManySpy).not.toHaveBeenCalled();
+
+            const poolMock: any = {
+                id: '0xpool1',
+                address: '0xpool1',
+                chain: Chain.SEPOLIA,
+                protocolVersion: 3,
+                type: 'WEIGHTED',
+                categories: [],
+                hook: null,
+                liquidityManagement: null,
+                tokens: [],
+                allTokens: [],
+                aprItems: [],
+                userWalletBalances: [{ balance: '10', balanceNum: 10 }],
+                dynamicData: {
+                    poolId: '0xpool1',
+                    totalLiquidity: 1000,
+                    totalLiquidity24hAgo: 1000,
+                    totalShares: '100',
+                    totalShares24hAgo: '100',
+                    fees24h: 0,
+                    volume24h: 0,
+                    surplus24h: 0,
+                    fees48h: 0,
+                    volume48h: 0,
+                    surplus48h: 0,
+                    yieldCapture24h: 0,
+                    yieldCapture48h: 0,
+                    lifetimeVolume: 0,
+                    lifetimeSwapFees: 0,
+                    holdersCount: 1,
+                    swapsCount: 1,
+                    protocolFees24h: 0,
+                    protocolFees48h: 0,
+                    protocolYieldCapture24h: 0,
+                    protocolYieldCapture48h: 0,
+                },
+            };
+            findManySpy.mockResolvedValue([poolMock]);
+
+            const zeroResult = await loader.getPools({
+                first: 0,
+                skip: 0,
+                orderBy: 'userbalanceUsd',
+                where: { userAddress },
+            });
+            expect(zeroResult).toEqual([]);
+        });
+
+        it('passes valid skip: 0, first: 20, minTvl: 0, minTvl: 1000, and createTime through unchanged', async () => {
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await loader.getPools({
+                first: 20,
+                skip: 0,
+                where: {
+                    chainIn: [Chain.SEPOLIA],
+                    minTvl: 0,
+                    createTime: { gt: 0, lt: 1_700_000_000 },
+                },
+            });
+
+            expect(findManySpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gt: 0 },
+                        }),
+                        createTime: { gt: 0, lt: 1_700_000_000 },
+                    }),
+                }),
+            );
+
+            findManySpy.mockClear();
+            await loader.getPools({
+                first: 20,
+                skip: 0,
+                where: { chainIn: [Chain.SEPOLIA], minTvl: 1000 },
+            });
+
+            expect(findManySpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gt: 1000 },
+                        }),
+                    }),
+                }),
+            );
+        });
+
+        it.each([
+            ['negative skip', { skip: -5 }],
+            ['negative first', { first: -1 }],
+            ['negative minTvl', { where: { minTvl: -10 } }],
+            ['NaN minTvl', { where: { minTvl: Number.NaN } }],
+            ['Infinity minTvl', { where: { minTvl: Number.POSITIVE_INFINITY } }],
+            ['negative createTime.gt', { where: { createTime: { gt: -1 } } }],
+        ])('rejects %s in PoolAggregatorLoader.aggregatorPools before hitting Prisma', async (_label, args) => {
+            const aggregatorLoader = new PoolAggregatorLoader();
+            const tokenSpy = vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);
+            const poolSpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await expect(aggregatorLoader.aggregatorPools(args as any)).rejects.toMatchObject({
+                extensions: { code: 'BAD_USER_INPUT' },
+            });
+
+            expect(tokenSpy).not.toHaveBeenCalled();
+            expect(poolSpy).not.toHaveBeenCalled();
+        });
+
+        it('passes valid skip: 0, first: 20, and minTvl: 0 / 1000 in PoolAggregatorLoader.aggregatorPools', async () => {
+            const aggregatorLoader = new PoolAggregatorLoader();
+            vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaErc4626ReviewData, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+            const poolSpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await aggregatorLoader.aggregatorPools({
+                first: 20,
+                skip: 0,
+                where: { chainIn: [Chain.SEPOLIA], minTvl: 0 },
+            });
+            expect(poolSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gt: 0 },
+                        }),
+                    }),
+                }),
+            );
+
+            poolSpy.mockClear();
+            await aggregatorLoader.aggregatorPools({
+                first: 20,
+                skip: 0,
+                where: { chainIn: [Chain.SEPOLIA], minTvl: 1000 },
+            });
+            expect(poolSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gt: 1000 },
+                        }),
+                    }),
+                }),
+            );
+        });
+    });
 });

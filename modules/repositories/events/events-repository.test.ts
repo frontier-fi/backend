@@ -91,4 +91,17 @@ describe('eventsRepository.getEvents', () => {
             }),
         );
     });
+
+    it('rejects negative limit or offset with BAD_USER_INPUT before querying Prisma', async () => {
+        const findManySpy = vi.spyOn(prisma.prismaPoolEvent, 'findMany').mockResolvedValue([]);
+
+        await expect(eventsRepository.getEvents({ chain: Chain.SEPOLIA, offset: -5 })).rejects.toMatchObject({
+            extensions: { code: 'BAD_USER_INPUT' },
+        });
+        await expect(eventsRepository.getEvents({ chain: Chain.SEPOLIA, limit: -1 })).rejects.toMatchObject({
+            extensions: { code: 'BAD_USER_INPUT' },
+        });
+
+        expect(findManySpy).not.toHaveBeenCalled();
+    });
 });
