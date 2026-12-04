@@ -65,7 +65,7 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
         return response.body.singleResult;
     }
 
-    it('skips aggregator metadata lookup when the GraphQL query omits aggregator and aggregators', async () => {
+    it('skips aggregator metadata lookup when the GraphQL query omits aggregators', async () => {
         const matchedSwap = makeSwapEvent('0xswap1', {
             tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
         });
@@ -93,7 +93,7 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
         expect(getLookupSpy).not.toHaveBeenCalled();
     });
 
-    it('returns empty aggregators and null aggregator without fetching metadata when swaps lack attribution or use a direct Frontier router', async () => {
+    it('returns empty aggregators without fetching metadata when swaps lack attribution or use a direct Frontier router', async () => {
         const emptySwap = makeSwapEvent('0xswap_empty', { tokenSenders: [], txTo: null, callPath: [] });
         const missingSwap = makeSwapEvent('0xswap_missing');
         const directFrontierSwap = makeSwapEvent('0xswap_direct', {
@@ -109,9 +109,6 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
                 poolEvents(where: { chainIn: [BASE] }) {
                     ... on GqlPoolSwapEventV3 {
                         id
-                        aggregator {
-                            id
-                        }
                         aggregators {
                             id
                         }
@@ -122,9 +119,9 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
 
         expect(result.errors).toBeUndefined();
         expect(result.data?.poolEvents).toEqual([
-            { id: '0xswap_empty', aggregator: null, aggregators: [] },
-            { id: '0xswap_missing', aggregator: null, aggregators: [] },
-            { id: '0xswap_direct', aggregator: null, aggregators: [] },
+            { id: '0xswap_empty', aggregators: [] },
+            { id: '0xswap_missing', aggregators: [] },
+            { id: '0xswap_direct', aggregators: [] },
         ]);
         expect(getLookupSpy).not.toHaveBeenCalled();
     });
@@ -202,12 +199,6 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
                 poolEvents(where: { chainIn: [BASE] }) {
                     ... on GqlPoolSwapEventV3 {
                         id
-                        aggregator {
-                            id
-                            name
-                            logoUrl
-                            url
-                        }
                         aggregators {
                             id
                             name
@@ -224,12 +215,6 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
         expect(result.data?.poolEvents).toEqual([
             {
                 id: '0xswap_meta',
-                aggregator: {
-                    id: 'aggregator_lifi',
-                    name: 'LI.FI',
-                    logoUrl: 'https://raw.githubusercontent.com/frontier-fi/metadata/main/aggregators/images/lifi.png',
-                    url: 'https://li.fi',
-                },
                 aggregators: [
                     {
                         id: 'aggregator_lifi',
@@ -249,13 +234,6 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
             },
             {
                 id: '0xswap_fallback',
-                aggregator: {
-                    id: 'aggregator_cowswap',
-                    name: 'CoW Swap',
-                    logoUrl:
-                        'https://raw.githubusercontent.com/frontier-fi/metadata/main/aggregators/images/cowswap.png',
-                    url: 'https://swap.cow.fi',
-                },
                 aggregators: [
                     {
                         id: 'aggregator_cowswap',
@@ -275,7 +253,6 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
             },
             {
                 id: '0xswap_unmatched',
-                aggregator: null,
                 aggregators: [],
             },
         ]);
