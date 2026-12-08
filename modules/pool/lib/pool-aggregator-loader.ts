@@ -275,6 +275,17 @@ export class PoolAggregatorLoader {
                 continue;
             }
 
+            // filter out V3 pools whose pool address or any pool token is tagged BLOCKED_V3 (matches SOR)
+            if (
+                mappedPool.protocolVersion === 3 &&
+                (typesMap[`${mappedPool.chain}-${mappedPool.address.toLowerCase()}`]?.some(
+                    (t) => t.type === 'BLOCKED_V3',
+                ) ||
+                    mappedPool.poolTokens.some((token) => !token.isAllowed))
+            ) {
+                continue;
+            }
+
             filteredPools.push(mappedPool);
         }
 
@@ -368,6 +379,7 @@ export class PoolAggregatorLoader {
                     ? rateproviderDataMap[`${token.chain}-${token.priceRateProvider}`]
                     : undefined;
                 const types = token.token.types?.map((t) => t.type) || [];
+                const isBufferBlocked = token.token.isBufferAllowed === false || underlyingTypes.includes('BLOCKED_V3');
                 return {
                     address: token.address,
                     name: token.token.name,
@@ -383,7 +395,7 @@ export class PoolAggregatorLoader {
                     isAllowed: !types.includes('BLOCKED_V3'),
                     isBufferAllowed: token.token.isBufferAllowed,
                     isExemptFromProtocolYieldFee: token.exemptFromProtocolYieldFee,
-                    canUseBufferForSwaps: erc4626Review?.canUseBufferForSwaps,
+                    canUseBufferForSwaps: isBufferBlocked ? false : erc4626Review?.canUseBufferForSwaps,
                     useUnderlyingForAddRemove: erc4626Review?.useUnderlyingForAddRemove,
                     useWrappedForAddRemove: erc4626Review?.useWrappedForAddRemove,
                     priceRate: token.priceRate,

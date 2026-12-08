@@ -115,4 +115,37 @@ describe('mapPoolToken', () => {
 
         vi.restoreAllMocks();
     });
+
+    it('forces canUseBufferForSwaps to false when prismaToken.isBufferAllowed is false on top-level and nested tokens', async () => {
+        vi.spyOn(prisma.prismaToken, 'findUnique').mockResolvedValue({
+            address: '0xtoken',
+            chain: Chain.SEPOLIA,
+            isBufferAllowed: false,
+            underlyingTokenAddress: null,
+        } as any);
+        vi.spyOn(prisma.prismaErc4626ReviewData, 'findUnique').mockResolvedValue({
+            chain: Chain.SEPOLIA,
+            erc4626Address: '0xtoken',
+            assetAddress: '0xasset',
+            useUnderlyingForAddRemove: true,
+            useWrappedForAddRemove: true,
+            canUseBufferForSwaps: true,
+            warnings: '',
+        } as any);
+
+        const topLevelToken = mapPoolToken(token(['ERC4626']), 3);
+        const nestedErc4626 = mapPoolToken(token(['ERC4626']), 3);
+        const parentToken = {
+            ...mapPoolToken(token(['BPT']), 3),
+            hasNestedPool: true,
+            nestedPool: { tokens: [nestedErc4626] },
+        } as any;
+
+        await enrichWithErc4626Data([topLevelToken, parentToken], Chain.SEPOLIA);
+
+        expect(topLevelToken.canUseBufferForSwaps).toBe(false);
+        expect(nestedErc4626.canUseBufferForSwaps).toBe(false);
+
+        vi.restoreAllMocks();
+    });
 });

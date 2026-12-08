@@ -144,7 +144,8 @@ export async function enrichWithErc4626Data(poolTokens: GqlPoolTokenDetail[], ch
                 };
                 token.useUnderlyingForAddRemove = erc4626ReviewData.useUnderlyingForAddRemove;
                 token.useWrappedForAddRemove = erc4626ReviewData.useWrappedForAddRemove;
-                token.canUseBufferForSwaps = erc4626ReviewData.canUseBufferForSwaps;
+                token.canUseBufferForSwaps =
+                    prismaToken?.isBufferAllowed === false ? false : erc4626ReviewData.canUseBufferForSwaps;
             } else {
                 token.useUnderlyingForAddRemove = false;
                 token.useWrappedForAddRemove = true;
@@ -181,7 +182,8 @@ export async function enrichWithErc4626Data(poolTokens: GqlPoolTokenDetail[], ch
                         };
                         nestedToken.useUnderlyingForAddRemove = erc4626ReviewData.useUnderlyingForAddRemove;
                         nestedToken.useWrappedForAddRemove = erc4626ReviewData.useWrappedForAddRemove;
-                        nestedToken.canUseBufferForSwaps = erc4626ReviewData.canUseBufferForSwaps;
+                        nestedToken.canUseBufferForSwaps =
+                            prismaToken?.isBufferAllowed === false ? false : erc4626ReviewData.canUseBufferForSwaps;
                     } else {
                         nestedToken.useUnderlyingForAddRemove = false;
                         nestedToken.useWrappedForAddRemove = true;
