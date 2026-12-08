@@ -6,7 +6,15 @@ import { protocolService } from '../../../modules/protocol/protocol.service';
 import { schema } from '../gql/generated-schema-ast';
 import { ResolverContext } from '../gql/resolver-context';
 import protocolResolvers from '../gql/resolvers/protocol.resolvers';
-import { apolloEdgePlugin, CACHE_RULES, createApolloEdgePlugin, EdgePluginOptions, RATE_LIMIT_WINDOW_MS } from './edge';
+import {
+    apolloEdgePlugin,
+    CACHE_RULES,
+    clientIp,
+    coarseOverflowKey,
+    createApolloEdgePlugin,
+    EdgePluginOptions,
+    RATE_LIMIT_WINDOW_MS,
+} from './edge';
 
 const QUOTE_ARGS = 'chain: SEPOLIA, tokenIn: "0x1", tokenOut: "0x2", swapType: EXACT_IN, swapAmount: "1"';
 
@@ -152,11 +160,12 @@ describe('apolloEdgePlugin', () => {
                 now: () => currentTime,
                 requestsPerIpBudget: 5,
                 swapQuotesPerIpBudget: 3,
+                clientIpHeader: 'do-connecting-ip',
             },
         );
 
-        const ipA: [string, string][] = [['cf-connecting-ip', '203.0.113.1']];
-        const ipB: [string, string][] = [['cf-connecting-ip', '203.0.113.2']];
+        const ipA: [string, string][] = [['do-connecting-ip', '203.0.113.1']];
+        const ipB: [string, string][] = [['do-connecting-ip', '203.0.113.2']];
 
         // A single query with 3 aliased sorGetSwapPaths fields consumes all 3 units of the swap quote budget
         const aliasedQuotes = await run(
@@ -368,6 +377,165 @@ describe('apolloEdgePlugin', () => {
         const evictedCheck = await run('{ poolGetPoolsCount }');
         expect(evictedCheck.headers.get('x-cache')).toBe('MISS');
         expect(aCalls).toBe(2);
+
+        await server.stop();
+    });
+
+    it('only trusts the configured client IP header and validates IP syntax', () => {
+        const reqWithSocket = {
+            req: { socket: { remoteAddress: '::ffff:198.51.100.10' } } as ResolverContext['req'],
+        };
+
+        // Untrusted cf-connecting-ip and x-forwarded-for are ignored even when configured for do-connecting-ip
+        expect(
+            clientIp(
+                new HeaderMap([
+                    ['cf-connecting-ip', '203.0.113.9'],
+                    ['x-forwarded-for', '203.0.113.8'],
+                ]),
+                reqWithSocket,
+                'do-connecting-ip',
+            ),
+        ).toBe('198.51.100.10');
+
+        // When no header is configured, even do-connecting-ip is ignored
+        expect(clientIp(new HeaderMap([['do-connecting-ip', '203.0.113.1']]), reqWithSocket, undefined)).toBe(
+            '198.51.100.10',
+        );
+
+        // Configured header wins when valid; IPv6 addresses collapse to their canonical /64 prefix
+        expect(clientIp(new HeaderMap([['do-connecting-ip', '2001:DB8::1']]), reqWithSocket, 'do-connecting-ip')).toBe(
+            '2001:db8:0:0::/64',
+        );
+        expect(
+            clientIp(
+                new HeaderMap([['do-connecting-ip', '2001:0db8:0000:0000:abcd:ef01:2345:6789']]),
+                reqWithSocket,
+                'do-connecting-ip',
+            ),
+        ).toBe('2001:db8:0:0::/64');
+        expect(
+            clientIp(new HeaderMap([['do-connecting-ip', '2001:db8:0:1::1']]), reqWithSocket, 'do-connecting-ip'),
+        ).toBe('2001:db8:0:1::/64');
+
+        // Hex-form IPv4-mapped IPv6 addresses also normalize to IPv4 rather than collapsing to 0:0:0:0::/64
+        expect(
+            clientIp(new HeaderMap([['do-connecting-ip', '::ffff:c633:640a']]), reqWithSocket, 'do-connecting-ip'),
+        ).toBe('198.51.100.10');
+
+        // Malformed / oversized values fall back to socket remoteAddress
+        expect(
+            clientIp(new HeaderMap([['do-connecting-ip', '1.2.3.4, 5.6.7.8']]), reqWithSocket, 'do-connecting-ip'),
+        ).toBe('198.51.100.10');
+        expect(clientIp(new HeaderMap([['do-connecting-ip', 'a'.repeat(500)]]), undefined, 'do-connecting-ip')).toBe(
+            'unknown',
+        );
+
+        // Coarse overflow keys collapse IPv6 /64 -> /48 and IPv4 -> /24
+        expect(coarseOverflowKey('2001:db8:abcd:12::/64')).toBe('2001:db8:abcd::/48');
+        expect(coarseOverflowKey('2001:db8:abcd:ff::/64')).toBe('2001:db8:abcd::/48');
+        expect(coarseOverflowKey('2001:db8:abce:0::/64')).toBe('2001:db8:abce::/48');
+        expect(coarseOverflowKey('198.51.100.10')).toBe('198.51.100.0/24');
+        expect(coarseOverflowKey('unknown')).toBe('unknown');
+    });
+
+    it('preserves active exhausted budgets at capacity, isolates overflow by /48 and /24, and prunes expired entries', async () => {
+        let currentTime = 1_000_000;
+        const edge = createApolloEdgePlugin(
+            { SOR_INSTANCE: false, CLIENT_IP_HEADER: 'do-connecting-ip' },
+            {
+                now: () => currentTime,
+                maxRateBuckets: 3,
+                maxOverflowBuckets: 2,
+                requestsPerIpBudget: 2,
+                swapQuotesPerIpBudget: 1,
+            },
+        )!;
+        const server = new ApolloServer<ResolverContext>({
+            typeDefs: schema,
+            resolvers: {
+                Query: {
+                    poolGetPoolsCount: () => 1,
+                    sorGetSwapPaths: () => ({ returnAmount: '1' }),
+                },
+            },
+            plugins: [edge.plugin],
+        });
+        await server.start();
+
+        const runFrom = async (ip: string, query: string) => {
+            const response = await server.executeOperation(
+                {
+                    query,
+                    http: {
+                        method: 'POST',
+                        headers: new HeaderMap([['do-connecting-ip', ip]]),
+                        search: '',
+                        body: {},
+                    },
+                },
+                { contextValue: { req: {} as ResolverContext['req'] } },
+            );
+            if (response.body.kind !== 'single') throw new Error('Expected single result');
+            return { status: response.http.status, ...response.body.singleResult };
+        };
+
+        // Exhaust IP #1's request and quote budgets
+        expect(
+            (await runFrom('203.0.113.1', `{ sorGetSwapPaths(${QUOTE_ARGS}) { returnAmount } }`)).errors,
+        ).toBeUndefined();
+        expect((await runFrom('203.0.113.1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('203.0.113.1', '{ poolGetPoolsCount }')).status).toBe(429);
+
+        // Fill the remaining primary capacity (maxRateBuckets = 3)
+        expect((await runFrom('203.0.113.2', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('203.0.113.3', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect(edge.getStats().rateLimitBuckets).toBe(3);
+
+        // Distinct /64s within the same /48 share one /48 overflow bucket
+        expect((await runFrom('2001:db8:aaaa:1::1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('2001:db8:aaaa:2::1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('2001:db8:aaaa:3::1', '{ poolGetPoolsCount }')).status).toBe(429);
+        expect(edge.getStats().rateLimitBuckets).toBe(4);
+
+        // A separate /24 gets its own overflow bucket independent of the /48 bucket
+        expect((await runFrom('198.51.100.10', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('198.51.100.11', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('198.51.100.12', '{ poolGetPoolsCount }')).status).toBe(429);
+        expect(edge.getStats().rateLimitBuckets).toBe(5);
+
+        // Once both primary (3) and coarse overflow (2) are full, unseen prefixes share the global fallback bucket
+        expect((await runFrom('192.0.2.1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('198.18.0.1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('198.18.1.1', '{ poolGetPoolsCount }')).status).toBe(429);
+        expect(edge.getStats().rateLimitBuckets).toBe(5);
+
+        // IP #1's exhausted primary budget must still be enforced under full capacity pressure
+        expect((await runFrom('203.0.113.1', '{ poolGetPoolsCount }')).status).toBe(429);
+        expect((await runFrom('203.0.113.1', `{ sorGetSwapPaths(${QUOTE_ARGS}) { returnAmount } }`)).status).toBe(429);
+
+        // Extend IP #2's window via a later swap quote so its expiresAt moves to the tail
+        currentTime += 30_000;
+        expect(
+            (await runFrom('203.0.113.2', `{ sorGetSwapPaths(${QUOTE_ARGS}) { returnAmount } }`)).errors,
+        ).toBeUndefined();
+        expect(edge.getStats().rateLimitBuckets).toBe(5);
+
+        // Advance past the initial 60s window: #1, #3, and all overflow buckets expire and prune; #2 stays active
+        currentTime += 31_000;
+        expect((await runFrom('203.0.113.1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect(edge.getStats().rateLimitBuckets).toBe(2);
+
+        // Addresses within the same IPv6 /64 share one rate-limit bucket
+        currentTime += RATE_LIMIT_WINDOW_MS + 1;
+        expect((await runFrom('2001:db8:abcd:12::1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('2001:db8:abcd:12::2', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect((await runFrom('2001:db8:abcd:12::3', '{ poolGetPoolsCount }')).status).toBe(429);
+        expect(edge.getStats().rateLimitBuckets).toBe(1);
+
+        // A distinct IPv6 /64 prefix gets its own bucket
+        expect((await runFrom('2001:db8:abcd:13::1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
+        expect(edge.getStats().rateLimitBuckets).toBe(2);
 
         await server.stop();
     });

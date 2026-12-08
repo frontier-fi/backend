@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getBasePoolsFromDb, getBufferPoolsFromDBPools, SORDbPool } from './data';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearSorPoolsCache, getBasePoolsFromDb, getBufferPoolsFromDBPools, SORDbPool } from './data';
+import { MAX_SOR_POOL_IDS } from './validation';
 import { prisma } from '../../../prisma/prisma-client';
 import { tokenService } from '../../token/token.service';
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => clearSorPoolsCache());
+afterEach(() => {
+    clearSorPoolsCache();
+    vi.restoreAllMocks();
+});
 
 describe('routing safety', () => {
     it('rechecks provider verdicts and blocklists even when candidate pools are cached', async () => {
@@ -94,6 +99,86 @@ describe('routing safety', () => {
 
         expect(poolQuery).toHaveBeenCalledTimes(1);
         expect(results.every((r) => r.pools.length === 1)).toBe(true);
+    });
+
+    it('caches base pools strictly per chain and filters poolIds in memory without extra DB queries', async () => {
+        const poolA = { id: '0xpoola', address: '0xpoola', protocolVersion: 3, hook: null, tokens: [] };
+        const poolB = { id: '0xpoolb', address: '0xpoolb', protocolVersion: 3, hook: null, tokens: [] };
+        const poolQuery = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([poolA, poolB] as any);
+        vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([]);
+        vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);
+        vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+        vi.spyOn(tokenService, 'getErc4626Data').mockResolvedValue({});
+        vi.spyOn(tokenService, 'getTokens').mockResolvedValue([]);
+
+        const onlyA = await getBasePoolsFromDb('SEPOLIA', 3, true, ['0xPoolA']);
+        const onlyB = await getBasePoolsFromDb('SEPOLIA', 3, true, ['0xpoolb']);
+        const both = await getBasePoolsFromDb('SEPOLIA', 3, true, ['0xpoolb', '0xpoola']);
+        const emptyFilter = await getBasePoolsFromDb('SEPOLIA', 3, true, []);
+        const unfiltered = await getBasePoolsFromDb('SEPOLIA', 3, true);
+
+        expect(poolQuery).toHaveBeenCalledTimes(1);
+        expect(onlyA.pools.map((p) => p.id)).toEqual(['0xpoola']);
+        expect(onlyB.pools.map((p) => p.id)).toEqual(['0xpoolb']);
+        expect(both.pools.map((p) => p.id)).toEqual(['0xpoola', '0xpoolb']);
+        expect(emptyFilter.pools.map((p) => p.id)).toEqual(['0xpoola', '0xpoolb']);
+        expect(unfiltered.pools.map((p) => p.id)).toEqual(['0xpoola', '0xpoolb']);
+    });
+
+    it('applies the $100 liquidity threshold on non-Sepolia chains only during automatic selection, preserving explicit poolIds quotes', async () => {
+        const lowLiqPool = {
+            id: '0xlowliq',
+            address: '0xlowliq',
+            protocolVersion: 3,
+            hook: null,
+            tokens: [],
+            dynamicData: { totalLiquidity: 10 },
+        };
+        const liquidPool = {
+            id: '0xliquid',
+            address: '0xliquid',
+            protocolVersion: 3,
+            hook: null,
+            tokens: [],
+            dynamicData: { totalLiquidity: 500 },
+        };
+        const poolQuery = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([lowLiqPool, liquidPool] as any);
+        vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([]);
+        vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);
+        vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+        vi.spyOn(tokenService, 'getErc4626Data').mockResolvedValue({});
+        vi.spyOn(tokenService, 'getTokens').mockResolvedValue([]);
+
+        const automatic = await getBasePoolsFromDb('BASE', 3, true);
+        const automaticEmpty = await getBasePoolsFromDb('BASE', 3, true, []);
+        const explicitLowLiq = await getBasePoolsFromDb('BASE', 3, true, ['0xlowliq']);
+
+        expect(poolQuery).toHaveBeenCalledTimes(1);
+        expect(poolQuery).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    chain: 'BASE',
+                    dynamicData: {
+                        totalSharesNum: { gt: 0.000000000001 },
+                        swapEnabled: true,
+                        isPaused: false,
+                    },
+                }),
+            }),
+        );
+        expect(automatic.pools.map((p) => p.id)).toEqual(['0xliquid']);
+        expect(automaticEmpty.pools.map((p) => p.id)).toEqual(['0xliquid']);
+        expect(explicitLowLiq.pools.map((p) => p.id)).toEqual(['0xlowliq']);
+    });
+
+    it('rejects poolIds arrays exceeding MAX_SOR_POOL_IDS with 400 BAD_USER_INPUT before hitting the DB', async () => {
+        const poolQuery = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+        const tooMany = Array.from({ length: MAX_SOR_POOL_IDS + 1 }, (_, i) => `0xpool${i}`);
+
+        await expect(getBasePoolsFromDb('SEPOLIA', 3, true, tooMany)).rejects.toMatchObject({
+            extensions: { code: 'BAD_USER_INPUT', http: { status: 400 } },
+        });
+        expect(poolQuery).not.toHaveBeenCalled();
     });
 });
 

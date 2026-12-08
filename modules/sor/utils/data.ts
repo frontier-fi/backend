@@ -1,4 +1,3 @@
-import { Cache } from 'memory-cache';
 import { Address, parseEther, parseUnits, zeroAddress } from 'viem';
 import { Chain, PrismaPoolType, PrismaToken } from '@prisma/client';
 
@@ -10,6 +9,7 @@ import { poolsToIgnore } from './constants';
 import { tokenService } from '../../token/token.service';
 import { env } from '../../../apps/env';
 import { logger } from '../../common/logger';
+import { normalizeSorPoolIds } from './validation';
 
 export type BufferPoolData = {
     poolId: string;
@@ -26,9 +26,22 @@ export type BufferPoolData = {
 
 export type SORDbPool = PrismaPoolAndHookWithDynamic;
 
-const cache = new Cache<string, { pools: SORDbPool[]; bufferPools: BufferPoolData[] }>();
-const inFlight = new Map<string, Promise<{ pools: SORDbPool[]; bufferPools: BufferPoolData[] }>>();
-const SOR_POOLS_CACHE_KEY = `sor:pools`;
+type CachedChainPools = {
+    pools: SORDbPool[];
+    bufferPools: BufferPoolData[];
+    expiresAt: number;
+};
+
+// Bounded strictly by the number of configured chains; user-supplied poolIds and automatic thresholds filter in memory.
+const chainPoolsCache = new Map<Chain, CachedChainPools>();
+const inFlight = new Map<Chain, Promise<{ pools: SORDbPool[]; bufferPools: BufferPoolData[] }>>();
+const IGNORED_POOL_IDS = new Set(poolsToIgnore.map((id) => id.toLowerCase()));
+const MIN_AUTO_POOL_LIQUIDITY = 100;
+
+export function clearSorPoolsCache(): void {
+    chainPoolsCache.clear();
+    inFlight.clear();
+}
 
 export async function getBasePoolsFromDb(
     chain: Chain,
@@ -36,31 +49,39 @@ export async function getBasePoolsFromDb(
     considerPoolsWithHooks: boolean,
     poolIds?: string[],
 ): Promise<{ pools: SORDbPool[]; bufferPools: BufferPoolData[] }> {
-    const cacheKey = `${SOR_POOLS_CACHE_KEY}:${chain}:${poolIds}`;
+    const normalizedPoolIds = normalizeSorPoolIds(poolIds);
+    const poolIdFilter = normalizedPoolIds ? new Set(normalizedPoolIds) : undefined;
 
-    let cached = cache.get(cacheKey);
+    const now = Date.now();
+    const cachedEntry = chainPoolsCache.get(chain);
+    let cached: { pools: SORDbPool[]; bufferPools: BufferPoolData[] } | undefined =
+        cachedEntry && cachedEntry.expiresAt > now ? cachedEntry : undefined;
 
     if (!cached) {
-        let pending = inFlight.get(cacheKey);
+        if (cachedEntry) {
+            chainPoolsCache.delete(chain);
+        }
+        let pending = inFlight.get(chain);
         if (!pending) {
             const loadPromise = (async () => {
-                const pools = await getPools(chain, poolIds);
+                const pools = await getPools(chain);
                 const bufferPools = await getBufferPoolsFromDBPools(pools, chain);
+                const ttlMs = Math.max(1, parseInt(env.SOR_POOLS_CACHE_TTL_SECONDS, 10) || 10) * 1_000;
                 const entry = { pools, bufferPools };
-                cache.put(cacheKey, entry, parseInt(env.SOR_POOLS_CACHE_TTL_SECONDS) * 1000);
+                chainPoolsCache.set(chain, { ...entry, expiresAt: Date.now() + ttlMs });
                 return entry;
             })().finally(() => {
-                if (inFlight.get(cacheKey) === loadPromise) {
-                    inFlight.delete(cacheKey);
+                if (inFlight.get(chain) === loadPromise) {
+                    inFlight.delete(chain);
                 }
             });
-            inFlight.set(cacheKey, loadPromise);
+            inFlight.set(chain, loadPromise);
             pending = loadPromise;
         }
         cached = await pending;
     }
 
-    // Filter by protocol version and hook preferences
+    // Filter by protocol version, optional poolIds whitelist, and hook preferences
     const [blockedTypes, blockedBuffers, safeProviders] = await Promise.all([
         prisma.prismaTokenType.findMany({
             where: { chain, type: 'BLOCKED_V3' },
@@ -79,6 +100,16 @@ export async function getBasePoolsFromDb(
     const blockedBufferAddresses = new Set(blockedBuffers.map((token) => token.address.toLowerCase()));
     const safeProviderAddresses = new Set(safeProviders.map((provider) => provider.rateProviderAddress.toLowerCase()));
     const pools = cached.pools
+        .filter((pool) => {
+            const poolId = pool.id.toLowerCase();
+            if (poolIdFilter) {
+                return poolIdFilter.has(poolId);
+            }
+            if (IGNORED_POOL_IDS.has(poolId)) {
+                return false;
+            }
+            return chain === 'SEPOLIA' || (pool.dynamicData?.totalLiquidity ?? 0) >= MIN_AUTO_POOL_LIQUIDITY;
+        })
         .filter((pool) => pool.protocolVersion === protocolVersion)
         .filter((pool) => !blockedAddresses.has(pool.address.toLowerCase()))
         .filter((pool) =>
@@ -108,66 +139,31 @@ export async function getBasePoolsFromDb(
     return { pools, bufferPools };
 }
 
-async function getPools(chain: Chain, poolIds?: string[]): Promise<SORDbPool[]> {
+async function getPools(chain: Chain): Promise<SORDbPool[]> {
     const type = {
         in: ['WEIGHTED', 'STABLE', 'GYROE'] as PrismaPoolType[],
     };
 
-    let pools = [] as SORDbPool[];
-
-    if (poolIds && poolIds.length > 0) {
-        pools = await prisma.prismaPool.findMany({
-            where: {
-                id: { in: poolIds },
-                chain,
-                type,
-                dynamicData: {
-                    totalSharesNum: { gt: 0.000000000001 },
-                    swapEnabled: true,
-                    isPaused: false,
+    let pools = await prisma.prismaPool.findMany({
+        where: {
+            chain,
+            type,
+            dynamicData: {
+                totalSharesNum: { gt: 0.000000000001 },
+                swapEnabled: true,
+                isPaused: false,
+            },
+        },
+        include: {
+            tokens: {
+                orderBy: [{ index: 'asc' }],
+                include: {
+                    token: true,
                 },
             },
-            include: {
-                tokens: {
-                    orderBy: [{ index: 'asc' }],
-                    include: {
-                        token: true,
-                    },
-                },
-                dynamicData: true,
-            },
-        });
-    } else {
-        pools = await prisma.prismaPool.findMany({
-            where: {
-                id: { notIn: [...poolsToIgnore] },
-                chain,
-                type,
-                dynamicData: {
-                    OR: [
-                        {
-                            totalLiquidity: { gte: 100 },
-                        },
-                        {
-                            chain: 'SEPOLIA',
-                        },
-                    ],
-                    totalSharesNum: { gt: 0.000000000001 },
-                    swapEnabled: true,
-                    isPaused: false,
-                },
-            },
-            include: {
-                tokens: {
-                    orderBy: [{ index: 'asc' }],
-                    include: {
-                        token: true,
-                    },
-                },
-                dynamicData: true,
-            },
-        });
-    }
+            dynamicData: true,
+        },
+    });
 
     // Remove pools with unsupported hooks (invariant regardless of caller preferences)
     pools = pools.filter((pool) => {

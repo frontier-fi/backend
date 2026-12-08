@@ -12,6 +12,7 @@ import {
     mapSwapKind,
     mapToGetSwapPathsInput,
     mapToSorSwapPaths,
+    normalizeSorPoolIds,
     swapPathsZeroResponse,
     validateTokens,
 } from './utils';
@@ -22,6 +23,7 @@ import { logger } from '../common/logger';
 
 export class SorService {
     async getSorSwapPaths(args: QuerySorGetSwapPathsArgs, signal?: AbortSignal): Promise<GqlSorGetSwapPaths> {
+        const poolIds = normalizeSorPoolIds(args.poolIds);
         const tokenIn = args.tokenIn.toLowerCase();
         const tokenOut = args.tokenOut.toLowerCase();
 
@@ -36,7 +38,7 @@ export class SorService {
         }
 
         // map SOR Service inputs to SOR inputs
-        const getSwapPathsInput = await mapToGetSwapPathsInput({ ...args, tokenIn, tokenOut });
+        const getSwapPathsInput = await mapToGetSwapPathsInput({ ...args, tokenIn, tokenOut, poolIds });
 
         const { paths, protocolVersion } = await this.getSwapPaths({
             ...getSwapPathsInput,

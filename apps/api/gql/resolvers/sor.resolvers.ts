@@ -1,6 +1,7 @@
 import { GqlSorGetSwapPaths, QuerySorGetSwapPathsArgs, Resolvers } from '../generated-schema';
 import { logger } from '../../../../modules/common/logger';
 import { sorService } from '../../../../modules/sor/sor.service';
+import { normalizeSorPoolIds } from '../../../../modules/sor/utils/validation';
 import {
     ArgumentNode,
     ASTNode,
@@ -8,6 +9,7 @@ import {
     DocumentNode,
     FieldNode,
     FragmentDefinitionNode,
+    GraphQLError,
     GraphQLResolveInfo,
     Kind,
     OperationTypeNode,
@@ -30,6 +32,9 @@ const handleSorCall = async (args: QuerySorGetSwapPathsArgs, abortController: Ab
         return response;
     } catch (error: any) {
         clearTimeout(abortTimeout);
+        if (error instanceof GraphQLError) {
+            throw error;
+        }
         if (error.name === 'SorAbortError') {
             throw new Error(`SOR Request aborted: The operation timed out after ${TIMEOUT / 1000} seconds.`);
         } else {
@@ -192,6 +197,10 @@ export async function proxySorRequest(
 const balancerSdkResolvers: Resolvers = {
     Query: {
         sorGetSwapPaths: async (parent, args, context, info) => {
+            const normalizedPoolIds = normalizeSorPoolIds(args.poolIds);
+            const normalizedArgs: QuerySorGetSwapPathsArgs =
+                normalizedPoolIds === args.poolIds ? args : { ...args, poolIds: normalizedPoolIds };
+
             // Create AbortSignal from request
             const abortController = new AbortController();
             context.req.on('close', () => {
@@ -199,10 +208,10 @@ const balancerSdkResolvers: Resolvers = {
             });
 
             if (!proxyUrl) {
-                return handleSorCall(args, abortController);
+                return handleSorCall(normalizedArgs, abortController);
             }
 
-            return proxySorRequest(proxyUrl, args, info, abortController);
+            return proxySorRequest(proxyUrl, normalizedArgs, info, abortController);
         },
     },
 };
