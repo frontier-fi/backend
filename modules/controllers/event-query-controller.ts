@@ -9,6 +9,7 @@ import { Chain, PoolEventType } from '@prisma/client';
 import { GraphQLError } from 'graphql';
 import { JoinExitEvent, SwapEvent } from '../../prisma/prisma-types';
 import { eventsRepository } from '../repositories/events';
+import { validatePagination } from '../common/query-validation';
 
 export type GqlPoolSwapEventV3WithAttribution = GqlPoolSwapEventV3 & {
     tokenSenders?: string[];
@@ -83,9 +84,9 @@ export function EventsQueryController(env = process.env) {
             skip,
             where,
         }: QueryPoolEventsArgs): Promise<(GqlPoolSwapEventV3WithAttribution | GqlPoolAddRemoveEventV3)[]> => {
-            // Setting default values
-            first = Math.min(1000, first ?? 1000); // Limiting to 1000 items
-            skip = skip ?? 0;
+            const pagination = validatePagination({ first, skip }, { maxFirst: 1000 });
+            const limit = pagination.first ?? 1000;
+            const offset = pagination.skip ?? 0;
             let { chainIn, poolIdIn, poolId, type, typeIn, userAddress } = where || {};
 
             if (!chainIn || chainIn.length === 0) {
@@ -122,8 +123,8 @@ export function EventsQueryController(env = process.env) {
 
             const dbEvents = await eventsRepository.getEvents({
                 ...conditions,
-                limit: first,
-                offset: skip,
+                limit,
+                offset,
             });
 
             const results = dbEvents.map((event) =>

@@ -129,4 +129,34 @@ describe('EventsQueryController', () => {
         getEventsSpy.mockRestore();
         getLookupSpy.mockRestore();
     });
+
+    it('rejects negative or excessive first and skip with BAD_USER_INPUT without querying eventsRepository', async () => {
+        const getEventsSpy = vi.spyOn(eventsRepository, 'getEvents').mockResolvedValue([]);
+
+        for (const args of [
+            { skip: -5, where: { chainIn: ['SEPOLIA'] } },
+            { first: -1, where: { chainIn: ['SEPOLIA'] } },
+            { first: 1001, where: { chainIn: ['SEPOLIA'] } },
+            { skip: 100_001, where: { chainIn: ['SEPOLIA'] } },
+            { skip: -5 },
+        ]) {
+            await expect(EventsQueryController().getEvents(args as any)).rejects.toMatchObject({
+                extensions: { code: 'BAD_USER_INPUT' },
+            });
+        }
+
+        expect(getEventsSpy).not.toHaveBeenCalled();
+
+        await EventsQueryController().getEvents({ first: 20, skip: 0, where: { chainIn: ['SEPOLIA'] } });
+        expect(getEventsSpy).toHaveBeenLastCalledWith(
+            expect.objectContaining({ chain: 'SEPOLIA', limit: 20, offset: 0 }),
+        );
+
+        await EventsQueryController().getEvents({ first: 0, skip: 0, where: { chainIn: ['SEPOLIA'] } });
+        expect(getEventsSpy).toHaveBeenLastCalledWith(
+            expect.objectContaining({ chain: 'SEPOLIA', limit: 0, offset: 0 }),
+        );
+
+        getEventsSpy.mockRestore();
+    });
 });
