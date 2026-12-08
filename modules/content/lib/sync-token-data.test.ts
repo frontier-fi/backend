@@ -84,7 +84,7 @@ describe('syncTokenContentData', () => {
                 }
                 return {
                     ok: true,
-                    text: async () => '',
+                    json: async () => ({}),
                 };
             }),
         );
@@ -146,7 +146,7 @@ describe('syncTokenContentData', () => {
                 }
                 return {
                     ok: true,
-                    text: async () => '',
+                    json: async () => ({}),
                 };
             }),
         );
@@ -200,7 +200,7 @@ describe('syncTokenContentData', () => {
                 }
                 return {
                     ok: true,
-                    text: async () => '',
+                    json: async () => ({}),
                 };
             }),
         );
@@ -237,5 +237,64 @@ describe('syncTokenContentData', () => {
         );
         expect(mockSyncErc4626Tokens).not.toHaveBeenCalled();
         expect(mockTokenFindMany).not.toHaveBeenCalled();
+    });
+
+    it('syncs blocked tokens from JSON per chain, normalizes/dedupes addresses, ignores unconfigured chains, and removes stale entries', async () => {
+        const blockedMainnetChecksum = '0x39b8B6385416f4cA36a20319F70D28621895279D';
+        const blockedMainnetLower = blockedMainnetChecksum.toLowerCase();
+        const missingFromDb = '0x3231Cb76718CDeF2155FC47b5286d82e6eDA273f';
+        const staleBlockedId = '0x0000000000000000000000000000000000000099-MAINNET-BLOCKED_V3';
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                if (url.includes('tokenlist')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            name: 'Test List',
+                            timestamp: '2026-10-28T00:00:00Z',
+                            tokens: [],
+                        }),
+                    };
+                }
+                return {
+                    ok: true,
+                    json: async () => ({
+                        '1': [blockedMainnetChecksum, blockedMainnetLower, missingFromDb],
+                        '100': ['0x420CA0f9B9b604cE0fd9C18EF134C705e5Fa3430'],
+                    }),
+                };
+            }),
+        );
+
+        mockTokenFindMany
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ address: blockedMainnetLower, chain: Chain.MAINNET }]);
+        mockTokenTypeFindMany.mockResolvedValueOnce([
+            {
+                id: staleBlockedId,
+                tokenAddress: '0x0000000000000000000000000000000000000099',
+                chain: Chain.MAINNET,
+                type: 'BLOCKED_V3',
+            },
+        ]);
+
+        await syncTokenContentData([Chain.MAINNET]);
+
+        expect(mockTokenTypeCreateMany).toHaveBeenCalledWith({
+            skipDuplicates: true,
+            data: [
+                {
+                    id: `${blockedMainnetLower}-MAINNET-BLOCKED_V3`,
+                    type: 'BLOCKED_V3',
+                    tokenAddress: blockedMainnetLower,
+                    chain: Chain.MAINNET,
+                },
+            ],
+        });
+        expect(mockTokenTypeDeleteMany).toHaveBeenCalledWith({
+            where: { id: { in: [staleBlockedId] } },
+        });
     });
 });

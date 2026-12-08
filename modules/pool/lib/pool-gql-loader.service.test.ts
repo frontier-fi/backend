@@ -363,4 +363,505 @@ describe('PoolGqlLoaderService', () => {
         expect(minimal.categories).toEqual(['BOOSTED', 'BOOSTED_AAVE', 'INCENTIVIZED']);
         expect(minimal.tags).toEqual(['BOOSTED', 'BOOSTED_AAVE', 'INCENTIVIZED', 'CUSTOM_UNLISTED_TAG']);
     });
+
+    describe('input validation', () => {
+        it.each([
+            ['negative skip', { skip: -5 }],
+            ['negative first', { first: -1 }],
+            ['excessive first', { first: 1001 }],
+            ['excessive skip', { skip: 100_001 }],
+            ['negative minTvl', { where: { minTvl: -10 } }],
+            ['NaN minTvl', { where: { minTvl: Number.NaN } }],
+            ['Infinity minTvl', { where: { minTvl: Number.POSITIVE_INFINITY } }],
+            ['negative createTime.gt', { where: { createTime: { gt: -1 } } }],
+            ['overflow createTime.lt', { where: { createTime: { lt: 2_147_483_648 } } }],
+        ])(
+            'rejects %s in getPools and getPoolsCount with BAD_USER_INPUT before hitting Prisma',
+            async (_label, args) => {
+                const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+                const countSpy = vi.spyOn(prisma.prismaPool, 'count').mockResolvedValue(0);
+                const queryRawSpy = vi.spyOn(prisma, '$queryRaw').mockResolvedValue([]);
+
+                await expect(loader.getPools(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+                await expect(loader.getPoolsCount(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+
+                expect(findManySpy).not.toHaveBeenCalled();
+                expect(countSpy).not.toHaveBeenCalled();
+                expect(queryRawSpy).not.toHaveBeenCalled();
+            },
+        );
+
+        it('rejects negative skip/first and invalid minTvl on textSearch paths without running raw SQL', async () => {
+            const queryRawSpy = vi.spyOn(prisma, '$queryRaw').mockResolvedValue([]);
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            for (const args of [
+                { textSearch: 'usdc', skip: -5 },
+                { textSearch: 'usdc', first: -1 },
+                { textSearch: 'usdc', where: { minTvl: -10 } },
+                { textSearch: 'usdc', where: { minTvl: Number.POSITIVE_INFINITY } },
+            ]) {
+                await expect(loader.getPools(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+                await expect(loader.getPoolsCount(args as any)).rejects.toMatchObject({
+                    extensions: { code: 'BAD_USER_INPUT' },
+                });
+            }
+
+            expect(queryRawSpy).not.toHaveBeenCalled();
+            expect(findManySpy).not.toHaveBeenCalled();
+        });
+
+        it('validates pagination on userbalanceUsd in-memory slicing and handles first: 0', async () => {
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+            const userAddress = '0x00000000000000000000000000000000000000aa';
+
+            await expect(
+                loader.getPools({
+                    skip: -5,
+                    orderBy: 'userbalanceUsd',
+                    where: { userAddress },
+                }),
+            ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+            await expect(
+                loader.getPools({
+                    first: -1,
+                    orderBy: 'userbalanceUsd',
+                    where: { userAddress },
+                }),
+            ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+            expect(findManySpy).not.toHaveBeenCalled();
+
+            const poolMock: any = {
+                id: '0xpool1',
+                address: '0xpool1',
+                chain: Chain.SEPOLIA,
+                protocolVersion: 3,
+                type: 'WEIGHTED',
+                categories: [],
+                hook: null,
+                liquidityManagement: null,
+                tokens: [],
+                allTokens: [],
+                aprItems: [],
+                userWalletBalances: [{ balance: '10', balanceNum: 10 }],
+                dynamicData: {
+                    poolId: '0xpool1',
+                    totalLiquidity: 1000,
+                    totalLiquidity24hAgo: 1000,
+                    totalShares: '100',
+                    totalShares24hAgo: '100',
+                    fees24h: 0,
+                    volume24h: 0,
+                    surplus24h: 0,
+                    fees48h: 0,
+                    volume48h: 0,
+                    surplus48h: 0,
+                    yieldCapture24h: 0,
+                    yieldCapture48h: 0,
+                    lifetimeVolume: 0,
+                    lifetimeSwapFees: 0,
+                    holdersCount: 1,
+                    swapsCount: 1,
+                    protocolFees24h: 0,
+                    protocolFees48h: 0,
+                    protocolYieldCapture24h: 0,
+                    protocolYieldCapture48h: 0,
+                },
+            };
+            findManySpy.mockResolvedValue([poolMock]);
+
+            const zeroResult = await loader.getPools({
+                first: 0,
+                skip: 0,
+                orderBy: 'userbalanceUsd',
+                where: { userAddress },
+            });
+            expect(zeroResult).toEqual([]);
+        });
+
+        it('passes valid skip: 0, first: 20, minTvl: 0, minTvl: 1000, and createTime through unchanged', async () => {
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await loader.getPools({
+                first: 20,
+                skip: 0,
+                where: {
+                    chainIn: [Chain.SEPOLIA],
+                    minTvl: 0,
+                    createTime: { gt: 0, lt: 1_700_000_000 },
+                },
+            });
+
+            expect(findManySpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gte: 0 },
+                        }),
+                        createTime: { gt: 0, lt: 1_700_000_000 },
+                    }),
+                }),
+            );
+
+            findManySpy.mockClear();
+            await loader.getPools({
+                first: 20,
+                skip: 0,
+                where: { chainIn: [Chain.SEPOLIA], minTvl: 1000 },
+            });
+
+            expect(findManySpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gte: 1000 },
+                        }),
+                    }),
+                }),
+            );
+        });
+
+        it('uses consistent >= minTvl semantics across textSearch raw SQL and follow-up Prisma query', async () => {
+            const queryRawSpy = vi
+                .spyOn(prisma, '$queryRaw')
+                .mockResolvedValueOnce([{ id: '0x0000000000000000000000000000000000000001' }])
+                .mockResolvedValueOnce([{ count: 1n }]);
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await loader.getPools({ textSearch: 'usdc', where: { chainIn: [Chain.SEPOLIA], minTvl: 0 } });
+            expect(
+                await loader.getPoolsCount({ textSearch: 'usdc', where: { chainIn: [Chain.SEPOLIA], minTvl: 0 } }),
+            ).toBe(1);
+
+            for (const [statement] of queryRawSpy.mock.calls) {
+                const sql = statement as unknown as { strings: string[]; values: unknown[] };
+                expect(sql.strings.join('?')).toContain('d."totalLiquidity" >= ?');
+                expect(sql.values).toContain(0);
+            }
+            expect(findManySpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gte: 0 },
+                        }),
+                    }),
+                }),
+            );
+        });
+
+        it.each([
+            ['negative skip', { skip: -5 }],
+            ['negative first', { first: -1 }],
+            ['negative minTvl', { where: { minTvl: -10 } }],
+            ['NaN minTvl', { where: { minTvl: Number.NaN } }],
+            ['Infinity minTvl', { where: { minTvl: Number.POSITIVE_INFINITY } }],
+            ['negative createTime.gt', { where: { createTime: { gt: -1 } } }],
+        ])('rejects %s in PoolAggregatorLoader.aggregatorPools before hitting Prisma', async (_label, args) => {
+            const aggregatorLoader = new PoolAggregatorLoader();
+            const tokenSpy = vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);
+            const poolSpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await expect(aggregatorLoader.aggregatorPools(args as any)).rejects.toMatchObject({
+                extensions: { code: 'BAD_USER_INPUT' },
+            });
+
+            expect(tokenSpy).not.toHaveBeenCalled();
+            expect(poolSpy).not.toHaveBeenCalled();
+        });
+
+        it('passes valid skip: 0, first: 20, and minTvl: 0 / 1000 in PoolAggregatorLoader.aggregatorPools', async () => {
+            const aggregatorLoader = new PoolAggregatorLoader();
+            vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaErc4626ReviewData, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+            const poolSpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await aggregatorLoader.aggregatorPools({
+                first: 20,
+                skip: 0,
+                where: { chainIn: [Chain.SEPOLIA], minTvl: 0 },
+            });
+            expect(poolSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gte: 0 },
+                        }),
+                    }),
+                }),
+            );
+
+            poolSpy.mockClear();
+            await aggregatorLoader.aggregatorPools({
+                first: 20,
+                skip: 0,
+                where: { chainIn: [Chain.SEPOLIA], minTvl: 1000 },
+            });
+            expect(poolSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 0,
+                    where: expect.objectContaining({
+                        dynamicData: expect.objectContaining({
+                            totalLiquidity: { gte: 1000 },
+                        }),
+                    }),
+                }),
+            );
+        });
+    });
+
+    it('gates aggregatorPools canUseBufferForSwaps on isBufferAllowed and underlying BLOCKED_V3 while preserving undefined for non-ERC4626 tokens', async () => {
+        const aggregatorLoader = new PoolAggregatorLoader();
+        vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([
+            {
+                address: '0xallowed-wrap',
+                chain: Chain.SEPOLIA,
+                name: 'Allowed Wrapper',
+                symbol: 'AW',
+                decimals: 18,
+                isBufferAllowed: true,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: '0xunderlying-ok',
+            } as any,
+            {
+                address: '0xblocked-buffer-wrap',
+                chain: Chain.SEPOLIA,
+                name: 'Blocked Buffer Wrapper',
+                symbol: 'BBW',
+                decimals: 18,
+                isBufferAllowed: false,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: '0xunderlying-ok',
+            } as any,
+            {
+                address: '0xblocked-underlying-wrap',
+                chain: Chain.SEPOLIA,
+                name: 'Blocked Underlying Wrapper',
+                symbol: 'BUW',
+                decimals: 18,
+                isBufferAllowed: true,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: '0xunderlying-blocked',
+            } as any,
+            {
+                address: '0xplain',
+                chain: Chain.SEPOLIA,
+                name: 'Plain Token',
+                symbol: 'PLN',
+                decimals: 18,
+                isBufferAllowed: true,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: null,
+            } as any,
+            {
+                address: '0xunderlying-ok',
+                chain: Chain.SEPOLIA,
+                name: 'Underlying OK',
+                symbol: 'UOK',
+                decimals: 18,
+                isBufferAllowed: true,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: null,
+            } as any,
+            {
+                address: '0xunderlying-blocked',
+                chain: Chain.SEPOLIA,
+                name: 'Underlying Blocked',
+                symbol: 'UBL',
+                decimals: 18,
+                isBufferAllowed: true,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: null,
+            } as any,
+        ]);
+        vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([
+            { chain: Chain.SEPOLIA, tokenAddress: '0xallowed-wrap', type: 'ERC4626' } as any,
+            { chain: Chain.SEPOLIA, tokenAddress: '0xblocked-buffer-wrap', type: 'ERC4626' } as any,
+            { chain: Chain.SEPOLIA, tokenAddress: '0xblocked-underlying-wrap', type: 'ERC4626' } as any,
+            { chain: Chain.SEPOLIA, tokenAddress: '0xunderlying-blocked', type: 'BLOCKED_V3' } as any,
+        ]);
+        vi.spyOn(prisma.prismaErc4626ReviewData, 'findMany').mockResolvedValue([
+            {
+                chain: Chain.SEPOLIA,
+                erc4626Address: '0xallowed-wrap',
+                canUseBufferForSwaps: true,
+                useUnderlyingForAddRemove: true,
+                useWrappedForAddRemove: true,
+            } as any,
+            {
+                chain: Chain.SEPOLIA,
+                erc4626Address: '0xblocked-buffer-wrap',
+                canUseBufferForSwaps: true,
+                useUnderlyingForAddRemove: true,
+                useWrappedForAddRemove: true,
+            } as any,
+            {
+                chain: Chain.SEPOLIA,
+                erc4626Address: '0xblocked-underlying-wrap',
+                canUseBufferForSwaps: true,
+                useUnderlyingForAddRemove: true,
+                useWrappedForAddRemove: true,
+            } as any,
+        ]);
+        vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+
+        const makePoolToken = (address: string, index: number) => ({
+            id: `0xpool-${address}`,
+            poolId: '0xpool',
+            chain: Chain.SEPOLIA,
+            address,
+            index,
+            balance: '1000',
+            balanceUSD: 1000,
+            weight: '0.25',
+            priceRate: '1',
+            priceRateProvider: '0x0000000000000000000000000000000000000000',
+            exemptFromProtocolYieldFee: false,
+            scalingFactor: '1',
+        });
+
+        vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([
+            {
+                id: '0xpool',
+                address: '0xpool',
+                chain: Chain.SEPOLIA,
+                protocolVersion: 3,
+                type: 'WEIGHTED',
+                typeData: {},
+                hook: null,
+                liquidityManagement: null,
+                dynamicData: {
+                    poolId: '0xpool',
+                    swapFee: '0.003',
+                    aggregateSwapFee: '0.5',
+                    aggregateYieldFee: '0.5',
+                    totalShares: '100',
+                    totalShares24hAgo: '100',
+                    totalLiquidity: 4000,
+                    totalLiquidity24hAgo: 4000,
+                    isInRecoveryMode: false,
+                    isPaused: false,
+                    swapEnabled: true,
+                },
+                tokens: [
+                    makePoolToken('0xallowed-wrap', 0),
+                    makePoolToken('0xblocked-buffer-wrap', 1),
+                    makePoolToken('0xblocked-underlying-wrap', 2),
+                    makePoolToken('0xplain', 3),
+                ],
+            } as any,
+        ]);
+
+        const pools = await aggregatorLoader.aggregatorPools({ where: { chainIn: [Chain.SEPOLIA] } });
+        expect(pools).toHaveLength(1);
+        expect(pools[0].poolTokens.map((t) => [t.address, t.canUseBufferForSwaps])).toEqual([
+            ['0xallowed-wrap', true],
+            ['0xblocked-buffer-wrap', false],
+            ['0xblocked-underlying-wrap', false],
+            ['0xplain', undefined],
+        ]);
+    });
+
+    it('filters out V3 pools with a BLOCKED_V3 pool address or pool token in aggregatorPools', async () => {
+        const aggregatorLoader = new PoolAggregatorLoader();
+        vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([
+            {
+                address: '0xok',
+                chain: Chain.SEPOLIA,
+                name: 'OK',
+                symbol: 'OK',
+                decimals: 18,
+                isBufferAllowed: true,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: null,
+            } as any,
+            {
+                address: '0xbad-token',
+                chain: Chain.SEPOLIA,
+                name: 'Bad',
+                symbol: 'BAD',
+                decimals: 18,
+                isBufferAllowed: true,
+                maxDeposit: '0',
+                maxWithdraw: '0',
+                underlyingTokenAddress: null,
+            } as any,
+        ]);
+        vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([
+            { chain: Chain.SEPOLIA, tokenAddress: '0xbad-token', type: 'BLOCKED_V3' } as any,
+            { chain: Chain.SEPOLIA, tokenAddress: '0xblocked-pool', type: 'BLOCKED_V3' } as any,
+        ]);
+        vi.spyOn(prisma.prismaErc4626ReviewData, 'findMany').mockResolvedValue([]);
+        vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+
+        const makePool = (id: string, tokenAddress: string) => ({
+            id,
+            address: id,
+            chain: Chain.SEPOLIA,
+            protocolVersion: 3,
+            type: 'WEIGHTED',
+            typeData: {},
+            hook: null,
+            liquidityManagement: null,
+            dynamicData: {
+                poolId: id,
+                swapFee: '0.003',
+                aggregateSwapFee: '0.5',
+                aggregateYieldFee: '0.5',
+                totalShares: '100',
+                totalShares24hAgo: '100',
+                totalLiquidity: 1000,
+                totalLiquidity24hAgo: 1000,
+                isInRecoveryMode: false,
+                isPaused: false,
+                swapEnabled: true,
+            },
+            tokens: [
+                {
+                    id: `${id}-${tokenAddress}`,
+                    poolId: id,
+                    chain: Chain.SEPOLIA,
+                    address: tokenAddress,
+                    index: 0,
+                    balance: '1000',
+                    balanceUSD: 1000,
+                    weight: '1',
+                    priceRate: '1',
+                    priceRateProvider: '0x0000000000000000000000000000000000000000',
+                    exemptFromProtocolYieldFee: false,
+                    scalingFactor: '1',
+                },
+            ],
+        });
+
+        vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([
+            makePool('0xclean-pool', '0xok') as any,
+            makePool('0xblocked-token-pool', '0xbad-token') as any,
+            makePool('0xblocked-pool', '0xok') as any,
+        ]);
+
+        const pools = await aggregatorLoader.aggregatorPools({ where: { chainIn: [Chain.SEPOLIA] } });
+        expect(pools.map((p) => p.id)).toEqual(['0xclean-pool']);
+    });
 });

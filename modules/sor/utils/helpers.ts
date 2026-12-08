@@ -28,7 +28,7 @@ export const getToken = async (tokenAddr: string, chain: Chain): Promise<Token> 
         return new Token(parseInt(chainToIdMap[chain]), config[chain].weth.address as Address, 18);
     } else {
         const decimals = await tokenService.getTokenDecimals(tokenAddr, chain);
-        if (!decimals) throw Error(`Missing token from tokenService ${tokenAddr}`);
+        if (decimals === undefined) throw Error(`Missing token from tokenService ${tokenAddr}`);
         return new Token(parseInt(chainToIdMap[chain]), tokenAddr as Address, decimals);
     }
 };

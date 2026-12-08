@@ -12,6 +12,7 @@ import { EclpData, resolveStableAmp, StableData } from '../subgraph-pool';
 import { mapHookToGqlHook } from '../../sources/transformers';
 import { chainToChainId } from '../../../config/chain-id-to-chain';
 import { zeroAddress } from 'viem';
+import { validateNonNegativeFloat, validatePagination, validateTimestampRange } from '../../common/query-validation';
 
 const aggregatorPrismaValidator = Prisma.validator<Prisma.PrismaPoolDefaultArgs>()({
     include: {
@@ -53,9 +54,13 @@ type TokenWithTypes = Prisma.PrismaTokenGetPayload<typeof tokenWithTypes>;
 
 export class PoolAggregatorLoader {
     public async aggregatorPools(args: QueryAggregatorPoolsArgs): Promise<GqlPoolAggregator[]> {
+        const { first, skip } = validatePagination(args);
+        const minTvl = validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
+        validateTimestampRange(args.where?.createTime, 'createTime');
+
         const baseQuery: Prisma.PrismaPoolFindManyArgs = {
-            take: args.first || undefined,
-            skip: args.skip || undefined,
+            take: first,
+            skip,
             orderBy: {
                 dynamicData: {
                     totalLiquidity: 'desc',
@@ -83,9 +88,13 @@ export class PoolAggregatorLoader {
                 totalSharesNum: {
                     gt: 0.000000000001,
                 },
-                totalLiquidity: {
-                    gt: args.where?.minTvl || undefined,
-                },
+                ...(minTvl !== undefined
+                    ? {
+                          totalLiquidity: {
+                              gte: minTvl,
+                          },
+                      }
+                    : {}),
             },
             NOT: {
                 categories: {
@@ -266,6 +275,17 @@ export class PoolAggregatorLoader {
                 continue;
             }
 
+            // filter out V3 pools whose pool address or any pool token is tagged BLOCKED_V3 (matches SOR)
+            if (
+                mappedPool.protocolVersion === 3 &&
+                (typesMap[`${mappedPool.chain}-${mappedPool.address.toLowerCase()}`]?.some(
+                    (t) => t.type === 'BLOCKED_V3',
+                ) ||
+                    mappedPool.poolTokens.some((token) => !token.isAllowed))
+            ) {
+                continue;
+            }
+
             filteredPools.push(mappedPool);
         }
 
@@ -359,6 +379,7 @@ export class PoolAggregatorLoader {
                     ? rateproviderDataMap[`${token.chain}-${token.priceRateProvider}`]
                     : undefined;
                 const types = token.token.types?.map((t) => t.type) || [];
+                const isBufferBlocked = token.token.isBufferAllowed === false || underlyingTypes.includes('BLOCKED_V3');
                 return {
                     address: token.address,
                     name: token.token.name,
@@ -374,7 +395,7 @@ export class PoolAggregatorLoader {
                     isAllowed: !types.includes('BLOCKED_V3'),
                     isBufferAllowed: token.token.isBufferAllowed,
                     isExemptFromProtocolYieldFee: token.exemptFromProtocolYieldFee,
-                    canUseBufferForSwaps: erc4626Review?.canUseBufferForSwaps,
+                    canUseBufferForSwaps: isBufferBlocked ? false : erc4626Review?.canUseBufferForSwaps,
                     useUnderlyingForAddRemove: erc4626Review?.useUnderlyingForAddRemove,
                     useWrappedForAddRemove: erc4626Review?.useWrappedForAddRemove,
                     priceRate: token.priceRate,

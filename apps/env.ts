@@ -15,6 +15,7 @@ export const schema = {
     SOR_POOLS_CACHE_TTL_SECONDS: { type: String, default: '10' },
     SOR_SERVICE_URL: { type: String, optional: true },
     SOR_INSTANCE: { type: Boolean, default: false },
+    CLIENT_IP_HEADER: { type: String, optional: true },
     LOG_LEVEL: { type: String, optional: true },
     DEBUG: { type: String, optional: true },
 };

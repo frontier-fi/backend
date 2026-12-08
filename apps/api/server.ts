@@ -14,7 +14,7 @@ import { examplePoolsQuery } from './apollo/landing-page';
 import { schema } from './gql/generated-schema-ast';
 import { resolvers } from './gql/resolvers';
 import { ResolverContext, resolverContext } from './gql/resolver-context';
-import { apolloErrorLoggerPlugin } from './apollo/error-logger';
+import { apolloErrorLoggerPlugin, formatApolloError } from './apollo/error-logger';
 import { apolloProtection } from './apollo/armor';
 import { createApolloEdgePlugin, EdgeCacheStats } from './apollo/edge';
 import { startMemoryLogging } from './memory-logger';
@@ -41,7 +41,7 @@ const configureHelmet = (app: express.Express) => {
 
 const configureMiddlewares = (app: express.Express) => {
     app.use(corsMiddleware);
-    app.use(lowerCaseMiddleware);
+    app.use('/graphql', lowerCaseMiddleware);
 };
 
 const configureApolloServer = async (
@@ -87,6 +87,7 @@ const configureApolloServer = async (
         cache: apolloCache,
         documentStore,
         ...protection,
+        formatError: formatApolloError,
         plugins,
     });
 

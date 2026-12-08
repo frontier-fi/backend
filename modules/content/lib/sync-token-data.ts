@@ -135,32 +135,36 @@ export async function syncTokenContentData(chains: Chain[], filterAddresses?: st
     await syncBlockedTokens();
 }
 
+type TokenBlocklist = {
+    [chainId: string]: string[];
+};
+
 async function syncBlockedTokens() {
-    const [existingBlockedTypes, blockedTokensCsv] = await Promise.all([
+    const [existingBlockedTypes, blockedTokensByChain] = await Promise.all([
         prisma.prismaTokenType.findMany({
             select: { id: true, tokenAddress: true, chain: true, type: true },
             where: { type: PrismaTokenTypeOption.BLOCKED_V3 },
         }),
         fetch(contentSources.blockedTokens).then(async (response) => {
             if (!response.ok) {
-                throw new Error(`Failed to fetch blocked tokens: ${response.statusText}`);
+                throw new Error(`Failed to fetch blocked tokens: ${response.status} ${response.statusText}`);
             }
-            return { data: await response.text() };
+            return (await response.json()) as TokenBlocklist;
         }),
     ]);
 
-    const githubBlockedTokens = blockedTokensCsv.data
-        .split('\n')
-        .filter((line) => line.trim())
-        .map((line) => {
-            const [chainId, tokenAddress, protocolVersion] = line.split(',');
-            return {
-                tokenAddress: tokenAddress?.toLowerCase(),
-                chain: chainIdToChain[parseInt(chainId)],
-                protocolVersion: parseInt(protocolVersion),
-            };
-        })
-        .filter((token) => token.tokenAddress && token.chain && token.protocolVersion === 3);
+    const githubBlockedTokens = Object.entries(blockedTokensByChain).flatMap(([chainId, addresses]) => {
+        const chain = chainIdToChain[chainId];
+        if (!chain || !Array.isArray(addresses)) {
+            return [];
+        }
+        return Array.from(new Set(addresses.filter(Boolean).map((address) => address.toLowerCase()))).map(
+            (tokenAddress) => ({
+                tokenAddress,
+                chain,
+            }),
+        );
+    });
 
     const existingTokensInDB =
         githubBlockedTokens.length > 0
