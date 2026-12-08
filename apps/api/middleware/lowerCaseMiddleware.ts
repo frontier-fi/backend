@@ -12,6 +12,17 @@ const ADDRESS_REGEX = /(address|tokensin|tokensnotin|tokeninin|tokenoutin|tokeni
 const UPPER_REGEX = /categories/;
 const EVM_ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 
+export const MAX_VARIABLES_DEPTH = 16;
+
+class VariablesDepthError extends GraphQLError {
+    constructor() {
+        super(`Variables exceed maximum nesting depth of ${MAX_VARIABLES_DEPTH}`, {
+            extensions: { code: 'BAD_USER_INPUT' },
+        });
+        this.name = 'VariablesDepthError';
+    }
+}
+
 function normalizeQueryValue(value: string, fieldName?: string): string {
     if ((fieldName && ADDRESS_REGEX.test(fieldName)) || EVM_ADDRESS.test(value)) {
         return normalizeAddress(value);
@@ -35,22 +46,78 @@ function normalizeVariableValue(value: unknown, fieldName: string): unknown {
     return value;
 }
 
-// Recursively convert values of poolId, address, id to lowercase
-// Used when passing variables to queries
-const convertLetterCase = (obj: Record<string, any>) => {
-    for (const key in obj) {
-        if (typeof obj[key] === 'string' && LOWER_REGEX.test(key)) {
-            obj[key] = normalizeQueryValue(obj[key], key);
-        } else if (typeof obj[key] === 'string' && UPPER_REGEX.test(key)) {
-            obj[key] = obj[key].toUpperCase();
-        } else if (Array.isArray(obj[key]) && LOWER_REGEX.test(key)) {
-            obj[key] = obj[key].map((item: unknown) =>
-                typeof item === 'string' ? normalizeQueryValue(item, key) : item,
-            );
-        } else if (Array.isArray(obj[key]) && UPPER_REGEX.test(key)) {
-            obj[key] = obj[key].map((item: unknown) => (typeof item === 'string' ? item.toUpperCase() : item));
-        } else if (typeof obj[key] === 'object' && obj[key] !== null) {
-            convertLetterCase(obj[key]);
+// Iteratively convert values of poolId, address, id to lowercase while enforcing a nesting cap.
+// Used when passing variables to queries.
+const convertLetterCase = (root: object) => {
+    const stack: { value: unknown; depth: number }[] = [{ value: root, depth: 0 }];
+
+    while (stack.length > 0) {
+        const { value, depth } = stack.pop()!;
+        if (typeof value !== 'object' || value === null) {
+            continue;
+        }
+        if (depth > MAX_VARIABLES_DEPTH) {
+            throw new VariablesDepthError();
+        }
+
+        if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) {
+                const item = value[i];
+                if (typeof item === 'object' && item !== null) {
+                    if (depth + 1 > MAX_VARIABLES_DEPTH) {
+                        throw new VariablesDepthError();
+                    }
+                    stack.push({ value: item, depth: depth + 1 });
+                }
+            }
+            continue;
+        }
+
+        const obj = value as Record<string, unknown>;
+        for (const key of Object.keys(obj)) {
+            const entry = obj[key];
+            if (typeof entry === 'string' && LOWER_REGEX.test(key)) {
+                obj[key] = normalizeQueryValue(entry, key);
+            } else if (typeof entry === 'string' && UPPER_REGEX.test(key)) {
+                obj[key] = entry.toUpperCase();
+            } else if (Array.isArray(entry) && LOWER_REGEX.test(key)) {
+                if (depth + 1 > MAX_VARIABLES_DEPTH) {
+                    throw new VariablesDepthError();
+                }
+                obj[key] = entry.map((item: unknown) => {
+                    if (typeof item === 'string') {
+                        return normalizeQueryValue(item, key);
+                    }
+                    if (typeof item === 'object' && item !== null) {
+                        if (depth + 2 > MAX_VARIABLES_DEPTH) {
+                            throw new VariablesDepthError();
+                        }
+                        stack.push({ value: item, depth: depth + 2 });
+                    }
+                    return item;
+                });
+            } else if (Array.isArray(entry) && UPPER_REGEX.test(key)) {
+                if (depth + 1 > MAX_VARIABLES_DEPTH) {
+                    throw new VariablesDepthError();
+                }
+                obj[key] = entry.map((item: unknown) => {
+                    if (typeof item === 'string') {
+                        return item.toUpperCase();
+                    }
+                    if (typeof item === 'object' && item !== null) {
+                        if (depth + 2 > MAX_VARIABLES_DEPTH) {
+                            throw new VariablesDepthError();
+                        }
+                        stack.push({ value: item, depth: depth + 2 });
+                    }
+                    return item;
+                });
+            } else if (typeof entry === 'object' && entry !== null) {
+                if (depth + 1 > MAX_VARIABLES_DEPTH) {
+                    throw new VariablesDepthError();
+                }
+                stack.push({ value: entry, depth: depth + 1 });
+            }
         }
     }
 };
@@ -208,16 +275,40 @@ const casedQueryParams = (query: string, variables?: Record<string, unknown>): s
     return print(modifiedAst);
 };
 
+function hasGetGraphQlOperationParams(url: string): boolean {
+    const queryStart = url.indexOf('?');
+    if (queryStart === -1) {
+        return false;
+    }
+    const params = new URLSearchParams(url.slice(queryStart + 1));
+    return params.has('query') || params.has('variables') || params.has('extensions');
+}
+
 /**
  * Middleware that normalizes address arguments before they reach case-sensitive database filters.
- * A 20-byte address is checksum-checked and stored lowercase. A bad checksum is answered with
- * a 400 BAD_USER_INPUT error before the request reaches Apollo.
+ * A 20-byte address is checksum-checked and stored lowercase. A bad checksum or overly nested
+ * variables payload is answered with a 400 BAD_USER_INPUT error before the request reaches Apollo.
+ * GraphQL query execution over GET is rejected with 405 while bare GET /graphql stays open for
+ * Apollo Sandbox.
  *
  * @param req The request object
  * @param res The response object
  * @param next The next function
  */
 export async function lowerCaseMiddleware(req: Request, res: Response, next: NextFunction) {
+    if (req.method === 'GET' && hasGetGraphQlOperationParams(req.url)) {
+        res.setHeader('Allow', 'POST');
+        res.status(405).json({
+            errors: [
+                {
+                    message: 'GraphQL operations must use POST',
+                    extensions: { code: 'METHOD_NOT_ALLOWED' },
+                },
+            ],
+        });
+        return;
+    }
+
     json()(req, res, (err) => {
         if (err) {
             return next(err);
@@ -235,11 +326,11 @@ export async function lowerCaseMiddleware(req: Request, res: Response, next: Nex
                     // Replacing the original query with the lowercase one
                     req.body.query = casedQueryParams(
                         query,
-                        variables && typeof variables === 'object' ? variables : undefined,
+                        variables && typeof variables === 'object' && !Array.isArray(variables) ? variables : undefined,
                     );
                 }
             } catch (error) {
-                if (error instanceof InvalidAddressError) {
+                if (error instanceof InvalidAddressError || error instanceof VariablesDepthError) {
                     res.status(400).json({ errors: [{ message: error.message, extensions: error.extensions }] });
                     return;
                 }

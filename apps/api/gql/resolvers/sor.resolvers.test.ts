@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '../../../../modules/common/logger';
-import { sorProxyUrl } from './sor.resolvers';
+import { sorService } from '../../../../modules/sor/sor.service';
+import { MAX_SOR_POOL_IDS } from '../../../../modules/sor/utils/validation';
+import sorResolvers, { sorProxyUrl } from './sor.resolvers';
 
 describe('sorProxyUrl', () => {
     afterEach(() => {
@@ -38,5 +40,27 @@ describe('sorProxyUrl', () => {
 
         expect(sorProxyUrl({ SOR_INSTANCE: false, SOR_SERVICE_URL: url, PORT: port })).toBe(undefined);
         expect(warn).toHaveBeenCalledOnce();
+    });
+
+    it('rejects poolIds exceeding MAX_SOR_POOL_IDS with 400 BAD_USER_INPUT before running SOR', async () => {
+        const sorSpy = vi.spyOn(sorService, 'getSorSwapPaths');
+        const resolver = sorResolvers.Query!.sorGetSwapPaths as (...args: any[]) => Promise<unknown>;
+
+        await expect(
+            resolver(
+                {},
+                {
+                    chain: 'SEPOLIA',
+                    tokenIn: '0x0000000000000000000000000000000000000001',
+                    tokenOut: '0x0000000000000000000000000000000000000002',
+                    swapType: 'EXACT_IN',
+                    swapAmount: '1',
+                    poolIds: Array.from({ length: MAX_SOR_POOL_IDS + 1 }, (_, i) => `0xpool${i}`),
+                },
+                { req: { on: vi.fn() } },
+                {},
+            ),
+        ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT', http: { status: 400 } } });
+        expect(sorSpy).not.toHaveBeenCalled();
     });
 });

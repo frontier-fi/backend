@@ -5,7 +5,7 @@ import { ApolloServer } from '@apollo/server';
 import { expressMiddleware } from '@as-integrations/express5';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { jsonErrorHandler } from './errorHandler';
-import { lowerCaseMiddleware } from './lowerCaseMiddleware';
+import { lowerCaseMiddleware, MAX_VARIABLES_DEPTH } from './lowerCaseMiddleware';
 import { logger } from '../../../modules/common/logger';
 
 const VALID_CHECKSUM = '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14';
@@ -161,5 +161,51 @@ describe('lowerCaseMiddleware with the JSON error handler', () => {
         expect(result.body.errors).toEqual([
             { message: 'request entity too large', extensions: { code: 'BAD_REQUEST' } },
         ]);
+    });
+
+    it('rejects variables exceeding MAX_VARIABLES_DEPTH with 400 BAD_USER_INPUT', async () => {
+        // Deeply nested array payload
+        const deepArrayBody = `{"query":"{ poolGetPool(id: \\"0x1\\") }","variables":${'['.repeat(10_000)}1${']'.repeat(10_000)}}`;
+        const deepArrayRes = await post('/graphql', deepArrayBody);
+        expect(deepArrayRes.status).toBe(400);
+        expect(deepArrayRes.body.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+
+        // Depth just above MAX_VARIABLES_DEPTH inside a normal object and inside an address array
+        let nestedObj: Record<string, unknown> = { leaf: '0x1' };
+        for (let i = 0; i < MAX_VARIABLES_DEPTH + 1; i++) {
+            nestedObj = { child: nestedObj };
+        }
+        const deepObjRes = await graphql('{ poolGetPool(id: "0x1") }', nestedObj);
+        expect(deepObjRes.status).toBe(400);
+        expect(deepObjRes.body.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+
+        const deepUnderAddressKey = `{"query":"{ poolGetPool(id: \\"0x1\\") }","variables":{"address":${'['.repeat(MAX_VARIABLES_DEPTH + 1)}1${']'.repeat(MAX_VARIABLES_DEPTH + 1)}}}`;
+        const deepAddrRes = await post('/graphql', deepUnderAddressKey);
+        expect(deepAddrRes.status).toBe(400);
+        expect(deepAddrRes.body.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+    });
+
+    it('rejects GraphQL operations over GET with 405 while allowing bare GET /graphql', async () => {
+        for (const path of [
+            `/graphql?query=${encodeURIComponent('{ poolGetPool(id: "0x1") }')}`,
+            `/graphql?variables=${encodeURIComponent('{"id":"0x1"}')}`,
+            `/graphql?extensions=${encodeURIComponent('{}')}`,
+        ]) {
+            const response = await fetch(`${baseUrl}${path}`, {
+                method: 'GET',
+                headers: { 'apollo-require-preflight': 'true' },
+            });
+            expect(response.status).toBe(405);
+            expect(response.headers.get('allow')).toBe('POST');
+            const body = (await response.json()) as { errors?: { extensions?: { code?: string } }[] };
+            expect(body.errors?.[0]?.extensions?.code).toBe('METHOD_NOT_ALLOWED');
+        }
+
+        // Bare GET /graphql (no query/variables/extensions params) reaches Apollo rather than returning 405
+        const bareGet = await fetch(`${baseUrl}/graphql`, {
+            method: 'GET',
+            headers: { accept: 'text/html' },
+        });
+        expect(bareGet.status).not.toBe(405);
     });
 });

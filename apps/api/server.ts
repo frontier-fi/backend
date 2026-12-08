@@ -41,7 +41,7 @@ const configureHelmet = (app: express.Express) => {
 
 const configureMiddlewares = (app: express.Express) => {
     app.use(corsMiddleware);
-    app.use(lowerCaseMiddleware);
+    app.use('/graphql', lowerCaseMiddleware);
 };
 
 const configureApolloServer = async (

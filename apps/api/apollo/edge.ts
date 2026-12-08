@@ -1,5 +1,6 @@
 import { ApolloServerPlugin, HeaderMap } from '@apollo/server';
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import {
     DocumentNode,
     execute,
@@ -73,7 +74,8 @@ export const SWAP_QUOTES_PER_IP_BUDGET = 120;
 
 const DEFAULT_MAX_CACHE_ENTRIES = 1_000;
 export const DEFAULT_MAX_CACHE_BYTES = 16 * 1024 * 1024;
-const MAX_RATE_BUCKETS = 5_000;
+export const DEFAULT_MAX_RATE_BUCKETS = 100_000;
+export const DEFAULT_MAX_OVERFLOW_BUCKETS = 2_000;
 
 const RULE_BY_QUERY = new Map<string, { maxAge: number; swr: number }>(
     CACHE_RULES.flatMap((rule) => rule.queries.map((query) => [query, { maxAge: rule.maxAge, swr: rule.swr }])),
@@ -149,14 +151,109 @@ function buildCacheKey(
     return createHash('sha256').update(raw).digest('hex');
 }
 
-export function clientIp(headers: HeaderMap | undefined, contextValue: Partial<ResolverContext> | undefined): string {
-    const cfIp = headers?.get('cf-connecting-ip')?.trim();
-    if (cfIp) return cfIp;
+function expandIpv6(ip: string): number[] | undefined {
+    const lower = ip.toLowerCase();
+    const parts = lower.split('::');
+    if (parts.length > 2) return undefined;
 
-    const forwarded = headers?.get('x-forwarded-for')?.split(',')[0]?.trim();
-    if (forwarded) return forwarded;
+    const parseSide = (side: string): number[] | undefined => {
+        if (!side) return [];
+        const tokens = side.split(':');
+        const groups: number[] = [];
+        for (let i = 0; i < tokens.length; i++) {
+            const token = tokens[i];
+            if (token.includes('.')) {
+                if (i !== tokens.length - 1 || isIP(token) !== 4) return undefined;
+                const octets = token.split('.').map(Number);
+                groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+            } else {
+                const value = parseInt(token, 16);
+                if (Number.isNaN(value) || value < 0 || value > 0xffff) return undefined;
+                groups.push(value);
+            }
+        }
+        return groups;
+    };
 
-    return contextValue?.req?.socket?.remoteAddress || 'unknown';
+    const left = parseSide(parts[0]);
+    if (!left) return undefined;
+
+    if (parts.length === 1) {
+        return left.length === 8 ? left : undefined;
+    }
+
+    const right = parseSide(parts[1]);
+    if (!right) return undefined;
+
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return undefined;
+
+    return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function parseIp(raw: string | undefined): string | undefined {
+    const value = raw?.trim();
+    if (!value) return undefined;
+
+    const version = isIP(value);
+    if (version === 4) {
+        return value;
+    }
+    if (version !== 6) {
+        return undefined;
+    }
+
+    const groups = expandIpv6(value);
+    if (!groups) {
+        return undefined;
+    }
+
+    // Normalize IPv4-mapped IPv6 addresses (dotted or hex form) back to IPv4.
+    if (
+        groups[0] === 0 &&
+        groups[1] === 0 &&
+        groups[2] === 0 &&
+        groups[3] === 0 &&
+        groups[4] === 0 &&
+        groups[5] === 0xffff
+    ) {
+        return `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+    }
+
+    // Group IPv6 addresses by their /64 network prefix.
+    return `${groups
+        .slice(0, 4)
+        .map((g) => g.toString(16))
+        .join(':')}::/64`;
+}
+
+export function clientIp(
+    headers: HeaderMap | undefined,
+    contextValue: Partial<ResolverContext> | undefined,
+    trustedHeader?: string,
+): string {
+    const headerName = trustedHeader?.trim().toLowerCase();
+    if (headerName) {
+        const trusted = parseIp(headers?.get(headerName));
+        if (trusted) return trusted;
+    }
+
+    return parseIp(contextValue?.req?.socket?.remoteAddress) ?? 'unknown';
+}
+
+/** Coarser network prefix (IPv6 /48, IPv4 /24) used when the primary per-IP table is at capacity. */
+export function coarseOverflowKey(clientKey: string): string {
+    if (clientKey.endsWith('::/64')) {
+        const groups = clientKey.slice(0, -5).split(':');
+        if (groups.length === 4) {
+            return `${groups.slice(0, 3).join(':')}::/48`;
+        }
+    }
+    const lastDot = clientKey.lastIndexOf('.');
+    if (lastDot !== -1 && isIP(clientKey) === 4) {
+        return `${clientKey.slice(0, lastDot)}.0/24`;
+    }
+    return clientKey;
 }
 
 interface CacheEntry {
@@ -167,8 +264,11 @@ interface CacheEntry {
 }
 
 interface RateBucket {
-    count: number;
-    resetAt: number;
+    reqCount: number;
+    reqResetAt: number;
+    sorCount: number;
+    sorResetAt: number;
+    expiresAt: number;
 }
 
 type InFlightOutcome =
@@ -180,8 +280,11 @@ export interface EdgePluginOptions {
     now?: () => number;
     maxCacheEntries?: number;
     maxCacheBytes?: number;
+    maxRateBuckets?: number;
+    maxOverflowBuckets?: number;
     requestsPerIpBudget?: number;
     swapQuotesPerIpBudget?: number;
+    clientIpHeader?: string;
 }
 
 export interface EdgeCacheStats {
@@ -197,7 +300,7 @@ export interface EdgeCacheStats {
  * Disabled on the SOR instance, whose traffic is internal proxy calls from the API container.
  */
 export function createApolloEdgePlugin(
-    settings: { SOR_INSTANCE: boolean },
+    settings: { SOR_INSTANCE: boolean; CLIENT_IP_HEADER?: string },
     options: EdgePluginOptions = {},
 ): { plugin: ApolloServerPlugin<ResolverContext>; getStats: () => EdgeCacheStats } | undefined {
     if (settings.SOR_INSTANCE) {
@@ -207,8 +310,11 @@ export function createApolloEdgePlugin(
     const now = options.now ?? Date.now;
     const maxCacheEntries = options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
     const maxCacheBytes = options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
+    const maxRateBuckets = Math.max(1, options.maxRateBuckets ?? DEFAULT_MAX_RATE_BUCKETS);
+    const maxOverflowBuckets = Math.max(1, options.maxOverflowBuckets ?? DEFAULT_MAX_OVERFLOW_BUCKETS);
     const requestsBudget = options.requestsPerIpBudget ?? REQUESTS_PER_IP_BUDGET;
     const swapQuotesBudget = options.swapQuotesPerIpBudget ?? SWAP_QUOTES_PER_IP_BUDGET;
+    const trustedIpHeader = options.clientIpHeader ?? settings.CLIENT_IP_HEADER;
 
     const cache = new BoundedLruCache<CacheEntry>({
         maxEntries: maxCacheEntries,
@@ -217,27 +323,57 @@ export function createApolloEdgePlugin(
         now,
     });
     const inFlight = new Map<string, Promise<InFlightOutcome>>();
+    // Both maps stay ordered by ascending `expiresAt` so expiry pruning pops from the front in O(1) amortized time.
+    // Live entries are retained until expiry:
+    // 1. Primary `rateBuckets` tracks IPv4 / IPv6 /64 keys up to `maxRateBuckets`.
+    // 2. When full, untracked keys fall back to `overflowBuckets` grouped by IPv4 /24 or IPv6 /48 up to
+    //    `maxOverflowBuckets`.
+    // 3. If both maps are full, remaining unseen prefixes share `globalOverflowBucket`.
     const rateBuckets = new Map<string, RateBucket>();
+    const overflowBuckets = new Map<string, RateBucket>();
+    let globalOverflowBucket: RateBucket | undefined;
 
     const setCacheEntry = (key: string, entry: CacheEntry) => {
         cache.setSync(key, entry);
     };
 
-    const getBucket = (key: string, currentTime: number): RateBucket => {
-        if (rateBuckets.size > MAX_RATE_BUCKETS) {
-            for (const [k, b] of rateBuckets) {
-                if (b.resetAt <= currentTime) {
-                    rateBuckets.delete(k);
-                }
+    const pruneMap = (map: Map<string, RateBucket>, currentTime: number) => {
+        for (const [k, b] of map) {
+            if (b.expiresAt > currentTime) {
+                break;
             }
+            map.delete(k);
         }
-        const existing = rateBuckets.get(key);
-        if (existing && existing.resetAt > currentTime) {
-            return existing;
+    };
+
+    const upsertMap = (
+        map: Map<string, RateBucket>,
+        key: string,
+        existing: RateBucket | undefined,
+        updated: RateBucket,
+    ) => {
+        if (existing) {
+            if (updated.expiresAt > existing.expiresAt) {
+                map.delete(key);
+                map.set(key, updated);
+            } else {
+                existing.reqCount = updated.reqCount;
+                existing.reqResetAt = updated.reqResetAt;
+                existing.sorCount = updated.sorCount;
+                existing.sorResetAt = updated.sorResetAt;
+                existing.expiresAt = updated.expiresAt;
+            }
+        } else {
+            map.set(key, updated);
         }
-        const fresh: RateBucket = { count: 0, resetAt: currentTime + RATE_LIMIT_WINDOW_MS };
-        rateBuckets.set(key, fresh);
-        return fresh;
+    };
+
+    const pruneExpiredBuckets = (currentTime: number) => {
+        pruneMap(rateBuckets, currentTime);
+        pruneMap(overflowBuckets, currentTime);
+        if (globalOverflowBucket && globalOverflowBucket.expiresAt <= currentTime) {
+            globalOverflowBucket = undefined;
+        }
     };
 
     const checkRateLimit = (
@@ -245,26 +381,72 @@ export function createApolloEdgePlugin(
         swapQuoteCount: number,
         currentTime: number,
     ): { allowed: boolean; retryAfterSeconds: number } => {
-        const reqBucket = getBucket(`req:${ip}`, currentTime);
-        if (reqBucket.count + 1 > requestsBudget) {
+        pruneExpiredBuckets(currentTime);
+
+        const primaryExisting = rateBuckets.get(ip);
+        let tier: 'primary' | 'overflow' | 'global' = 'primary';
+        let targetKey = ip;
+        let target: RateBucket | undefined = primaryExisting;
+
+        if (primaryExisting === undefined && rateBuckets.size >= maxRateBuckets) {
+            const coarseKey = coarseOverflowKey(ip);
+            const overflowExisting = overflowBuckets.get(coarseKey);
+            if (overflowExisting !== undefined || overflowBuckets.size < maxOverflowBuckets) {
+                tier = 'overflow';
+                targetKey = coarseKey;
+                target = overflowExisting;
+            } else {
+                tier = 'global';
+                target = globalOverflowBucket;
+            }
+        }
+
+        const resolvedTarget = target;
+        const reqActive = resolvedTarget !== undefined && resolvedTarget.reqResetAt > currentTime;
+        const reqCount = reqActive ? resolvedTarget.reqCount : 0;
+        const reqResetAt = reqActive ? resolvedTarget.reqResetAt : currentTime + RATE_LIMIT_WINDOW_MS;
+
+        if (reqCount + 1 > requestsBudget) {
             return {
                 allowed: false,
-                retryAfterSeconds: Math.max(1, Math.ceil((reqBucket.resetAt - currentTime) / 1_000)),
+                retryAfterSeconds: Math.max(1, Math.ceil((reqResetAt - currentTime) / 1_000)),
             };
         }
 
+        const sorActive = resolvedTarget !== undefined && resolvedTarget.sorResetAt > currentTime;
+        let sorCount = sorActive ? resolvedTarget.sorCount : 0;
+        let sorResetAt = sorActive ? resolvedTarget.sorResetAt : 0;
+
         if (swapQuoteCount > 0) {
-            const sorBucket = getBucket(`sor:${ip}`, currentTime);
-            if (sorBucket.count + swapQuoteCount > swapQuotesBudget) {
+            if (!sorActive) {
+                sorResetAt = currentTime + RATE_LIMIT_WINDOW_MS;
+            }
+            if (sorCount + swapQuoteCount > swapQuotesBudget) {
                 return {
                     allowed: false,
-                    retryAfterSeconds: Math.max(1, Math.ceil((sorBucket.resetAt - currentTime) / 1_000)),
+                    retryAfterSeconds: Math.max(1, Math.ceil((sorResetAt - currentTime) / 1_000)),
                 };
             }
-            sorBucket.count += swapQuoteCount;
+            sorCount += swapQuoteCount;
         }
 
-        reqBucket.count += 1;
+        const nextExpiresAt = Math.max(reqResetAt, sorResetAt);
+        const updated: RateBucket = {
+            reqCount: reqCount + 1,
+            reqResetAt,
+            sorCount,
+            sorResetAt,
+            expiresAt: nextExpiresAt,
+        };
+
+        if (tier === 'primary') {
+            upsertMap(rateBuckets, targetKey, primaryExisting, updated);
+        } else if (tier === 'overflow') {
+            upsertMap(overflowBuckets, targetKey, target, updated);
+        } else {
+            globalOverflowBucket = updated;
+        }
+
         return { allowed: true, retryAfterSeconds: 0 };
     };
 
@@ -297,7 +479,11 @@ export function createApolloEdgePlugin(
                     const currentTime = now();
                     const rootFields = collectRootFields(requestContext.document, requestContext.operation);
                     const swapQuoteCount = rootFields.filter((name) => name === 'sorGetSwapPaths').length;
-                    const ip = clientIp(requestContext.request.http?.headers, requestContext.contextValue);
+                    const ip = clientIp(
+                        requestContext.request.http?.headers,
+                        requestContext.contextValue,
+                        trustedIpHeader,
+                    );
 
                     const rateLimit = checkRateLimit(ip, swapQuoteCount, currentTime);
                     if (!rateLimit.allowed) {
@@ -498,14 +684,14 @@ export function createApolloEdgePlugin(
         getStats: () => ({
             responseCacheEntries: cache.entries,
             responseCacheBytes: cache.bytes,
-            rateLimitBuckets: rateBuckets.size,
+            rateLimitBuckets: rateBuckets.size + overflowBuckets.size,
             inFlightRequests: inFlight.size,
         }),
     };
 }
 
 export function apolloEdgePlugin(
-    settings: { SOR_INSTANCE: boolean },
+    settings: { SOR_INSTANCE: boolean; CLIENT_IP_HEADER?: string },
     options: EdgePluginOptions = {},
 ): ApolloServerPlugin<ResolverContext> | undefined {
     return createApolloEdgePlugin(settings, options)?.plugin;
