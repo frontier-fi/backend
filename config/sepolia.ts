@@ -1,6 +1,5 @@
 import { AaveV3Sepolia } from '@aave-dao/aave-address-book';
 import { env } from '../apps/env';
-import { contentSources } from './content-sources';
 import { NetworkData } from './types';
 import { activeChainWorkerJobsGeneric, activeChainWorkerJobsV3 } from './worker-jobs';
 
@@ -19,7 +18,7 @@ export default <NetworkData>{
         address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
         symbol: 'ETH',
         name: 'Ether',
-        logoURI: `${contentSources.tokenImagesBaseUrl}/eth.png`,
+        logoURI: 'https://coin-images.coingecko.com/coins/images/279/large/ethereum.png',
     },
     weth: {
         address: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14',

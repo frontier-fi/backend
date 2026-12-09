@@ -5,7 +5,6 @@ import {
     AaveV4EthereumSentoraCurated,
 } from '@aave-dao/aave-address-book';
 import { env } from '../apps/env';
-import { contentSources } from './content-sources';
 import { NetworkData } from './types';
 import { activeChainWorkerJobsGeneric, activeChainWorkerJobsV3 } from './worker-jobs';
 
@@ -24,7 +23,7 @@ export default <NetworkData>{
         address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
         symbol: 'ETH',
         name: 'Ether',
-        logoURI: `${contentSources.tokenImagesBaseUrl}/eth.png`,
+        logoURI: 'https://coin-images.coingecko.com/coins/images/279/large/ethereum.png',
     },
     weth: {
         address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
