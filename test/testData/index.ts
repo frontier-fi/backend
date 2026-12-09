@@ -4,9 +4,7 @@ import { generateSwapPathTestData } from './generate/generateSwapPathTestData';
 import type { Config } from './types';
 
 async function generateTestData() {
-    const debug = Bun.argv[3] === 'true';
-    const configFile = debug ? './test/testData/config-debug.json' : './test/testData/config.json';
-    const testConfig = await readConfig(configFile);
+    const testConfig = await readConfig('./test/testData/config.json');
     const overWrite = Bun.argv[2] === 'true';
     for (const swapPathTest of testConfig.swapPathTests) {
         const chain = chainIdToChain[swapPathTest.chainId];
@@ -18,7 +16,6 @@ async function generateTestData() {
                 rpcUrl,
             },
             overWrite,
-            debug,
         );
     }
 }

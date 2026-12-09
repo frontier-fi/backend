@@ -4,7 +4,6 @@ import { TokenYieldHandler, TokenYieldHttpFetchConfig } from '../../types';
 const fetchJsonWithTimeout = async (
     url: string,
     options: RequestInit = {},
-    _skipSSL = false,
     timeoutMs: number = 20000,
 ): Promise<any> => {
     const controller = new AbortController();
@@ -84,15 +83,11 @@ const normalizeValue = async (value: any, { url, average, scale, convert }: Toke
 };
 
 export const httpTokenYieldHandler: TokenYieldHandler = async (config: TokenYieldHttpFetchConfig) => {
-    const json = await fetchJsonWithTimeout(
-        config.url,
-        {
-            method: config.method ?? (config.body ? 'POST' : 'GET'),
-            headers: config.headers,
-            ...(config.body && { body: config.body }),
-        },
-        config.skipSSL,
-    );
+    const json = await fetchJsonWithTimeout(config.url, {
+        method: config.method ?? (config.body ? 'POST' : 'GET'),
+        headers: config.headers,
+        ...(config.body && { body: config.body }),
+    });
     try {
         return transform(extract(json, config), config);
     } catch (e: any) {

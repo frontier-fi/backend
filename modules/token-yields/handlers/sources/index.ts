@@ -1,7 +1,5 @@
 export * from './http-yield-handler';
-export * from './contract-yield-handler';
 export * from './aave-onchain-handler';
 export * from './aave-v4-onchain-handler';
-export * from './euler-yield-handler';
 export * from './teth-yield-handler';
 export * from './rate-provider-handler';

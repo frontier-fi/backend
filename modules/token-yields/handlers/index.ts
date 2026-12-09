@@ -6,10 +6,8 @@ import { logger } from '../../common/logger';
 const sourceToHandler = {
     aave: sources.aaveOnchainHandler,
     aaveV4: sources.aaveV4OnchainHandler,
-    euler: sources.eulerYieldHandler,
     teth: sources.treehouseYieldHandler,
     http: sources.httpTokenYieldHandler,
-    contract: sources.contractTokenYieldHandler,
     rateProvider: sources.rateProviderHandler,
 };
 
