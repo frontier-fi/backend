@@ -122,7 +122,7 @@ export class PricingRepository {
             );
 
             // Backfill missing token logos (e.g. from CoinGecko /coins/markets) without ever
-            // overwriting a curated logoURI from tokenlists.
+            // overwriting a curated logoURI from token overrides.
             if (item.logoURI && missingLogoAddresses.has(item.address)) {
                 missingLogoAddresses.delete(item.address);
                 operations.push(
