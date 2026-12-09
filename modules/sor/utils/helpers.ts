@@ -12,11 +12,6 @@ export async function getTokenAmountHuman(tokenAddr: string, humanAmount: string
     return TokenAmount.fromHumanAmount(token, humanAmount as `${number}`);
 }
 
-export async function getTokenAmountRaw(tokenAddr: string, rawAmount: string, chain: Chain): Promise<TokenAmount> {
-    const token = await getToken(tokenAddr, chain);
-    return TokenAmount.fromRawAmount(token, rawAmount);
-}
-
 /**
  * Gets a b-sdk Token based off tokenAddr.
  * @param address

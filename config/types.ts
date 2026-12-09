@@ -36,9 +36,6 @@ export interface NetworkData {
         vault?: string;
         pools?: string;
     };
-    gyro?: {
-        config: string;
-    };
     // Active contract addresses from frontier-fi/deployments. Mock contracts are omitted.
     contracts: Record<string, string>;
     // Immutable Vault parameters read from on-chain VaultAdmin getters.

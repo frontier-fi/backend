@@ -62,25 +62,8 @@ describe('SwapFeeAprHandler', () => {
         expect(items.find((item) => item.type === 'SWAP_FEE_24H')?.apr).toBeCloseTo(1);
     });
 
-    it('uses the yield fee for a GyroE pool that is not protocol version 3, and aggregateSwapFee for v3 GyroE', async () => {
+    it('uses aggregateSwapFee for v3 GyroE pools', async () => {
         queryRaw.mockResolvedValue([{ poolId: 'pool', dynamic_fees_24h: 0, fees_24h: 10 }]);
-
-        const v2Items = await new SwapFeeAprHandler().calculateAprForPools([
-            pool({
-                type: PrismaPoolType.GYROE,
-                version: 1,
-                protocolVersion: 2,
-                dynamicData: {
-                    totalLiquidity: 3650,
-                    protocolSwapFee: '0.9',
-                    protocolYieldFee: '0.5',
-                    aggregateSwapFee: '0',
-                    isInRecoveryMode: false,
-                },
-            }),
-        ]);
-
-        expect(v2Items.find((item) => item.type === 'SWAP_FEE_24H')?.apr).toBeCloseTo(0.5);
 
         const v3Items = await new SwapFeeAprHandler().calculateAprForPools([
             pool({

@@ -5,16 +5,6 @@ import { RateLimiter } from 'limiter';
 import config from '../../../config';
 import { Chain } from '@prisma/client';
 
-type Price = { usd: number };
-interface HistoricalPriceResponse {
-    market_caps: number[][];
-    prices: number[][];
-    total_volumes: number[][];
-}
-
-type HistoricalPrice = { timestamp: number; price: number };
-export type TokenHistoricalPrices = { [address: string]: HistoricalPrice[] };
-
 export interface CoingeckoTokenMarketData {
     id: string;
     symbol: string;
@@ -99,8 +89,6 @@ interface CoinId {
 */
 const tokensPerMinute = env.COINGECKO_API_KEY ? 10 : 3;
 const requestRateLimiter = new RateLimiter({ tokensPerInterval: tokensPerMinute, interval: 'minute' });
-//max 10 addresses per request because of URI size limit, pro is max 180 because of URI limit
-const addressChunkSize = env.COINGECKO_API_KEY ? 180 : 20;
 export const COIN_LIST_CACHE_TTL_MS = 24 * 60 * 60_000;
 export const MARKET_DATA_CACHE_TTL_MS = 15 * 60_000;
 
@@ -262,13 +250,6 @@ export class CoingeckoDataService {
         }
 
         return updatedAddresses;
-    }
-
-    async tokenPrice(chain: Chain, tokens: string[]) {
-        const platformId = config[chain].coingecko.platformId;
-        const endpoint = `/simple/token_price/${platformId}?vs_currencies=usd&contract_addresses=${tokens.join(',')}`;
-
-        return this.get<{ [token: string]: { usd: number } }>(endpoint);
     }
 
     public async getMarketDataForTokenIds(

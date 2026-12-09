@@ -62,9 +62,9 @@ describe('mapPoolToken', () => {
         }) as unknown as PrismaPoolTokenWithExpandedNesting;
 
     it('marks blocked tokens as not allowed, BPT as not tradable, and ERC4626 tokens', () => {
-        const blocked = mapPoolToken(token(['BLOCKED_V3']), 3);
-        const bpt = mapPoolToken(token(['BPT']), 3);
-        const erc4626 = mapPoolToken(token(['ERC4626']), 3);
+        const blocked = mapPoolToken(token(['BLOCKED_V3']));
+        const bpt = mapPoolToken(token(['BPT']));
+        const erc4626 = mapPoolToken(token(['ERC4626']));
 
         expect(blocked.isAllowed).toBe(false);
         expect(bpt.tradable).toBe(false);
@@ -85,7 +85,7 @@ describe('mapPoolToken', () => {
             warnings: 'warn1,warn2',
         } as any);
 
-        const erc4626Token = mapPoolToken(token(['ERC4626']), 3);
+        const erc4626Token = mapPoolToken(token(['ERC4626']));
         await enrichWithErc4626Data([erc4626Token], Chain.SEPOLIA);
 
         expect(erc4626Token.useUnderlyingForAddRemove).toBe(true);
@@ -108,7 +108,7 @@ describe('mapPoolToken', () => {
             warnings: '',
         } as any);
 
-        const erc4626Token = mapPoolToken(token(['ERC4626']), 3);
+        const erc4626Token = mapPoolToken(token(['ERC4626']));
         await enrichWithErc4626Data([erc4626Token], Chain.SEPOLIA);
 
         expect(erc4626Token.erc4626ReviewData?.warnings).toEqual([]);
@@ -133,10 +133,10 @@ describe('mapPoolToken', () => {
             warnings: '',
         } as any);
 
-        const topLevelToken = mapPoolToken(token(['ERC4626']), 3);
-        const nestedErc4626 = mapPoolToken(token(['ERC4626']), 3);
+        const topLevelToken = mapPoolToken(token(['ERC4626']));
+        const nestedErc4626 = mapPoolToken(token(['ERC4626']));
         const parentToken = {
-            ...mapPoolToken(token(['BPT']), 3),
+            ...mapPoolToken(token(['BPT'])),
             hasNestedPool: true,
             nestedPool: { tokens: [nestedErc4626] },
         } as any;

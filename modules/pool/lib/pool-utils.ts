@@ -1,24 +1,12 @@
 import { zeroAddress } from 'viem';
-import { PrismaPoolDynamicData, PrismaPoolToken, PrismaPoolType } from '@prisma/client';
+import { PrismaPoolDynamicData, PrismaPoolToken } from '@prisma/client';
 
-type PoolWithTypeAndFactory = {
-    address: string;
-    type: PrismaPoolType;
-    factory?: string | null;
+type PoolWithYieldMetadata = {
     dynamicData?: PrismaPoolDynamicData | null;
-    version: number;
     protocolVersion: number;
 };
 
-export function isStablePool(poolType: PrismaPoolType) {
-    return poolType === 'STABLE';
-}
-
-export function isWeightedPoolV2(pool: PoolWithTypeAndFactory) {
-    return pool.type === 'WEIGHTED' && pool.version >= 2;
-}
-
-export function collectsYieldFee(pool: PoolWithTypeAndFactory) {
+export function collectsYieldFee(pool: PoolWithYieldMetadata) {
     return capturesYield(pool) && !pool.dynamicData?.isInRecoveryMode;
 }
 
@@ -26,14 +14,6 @@ export function tokenCollectsYieldFee(token: PrismaPoolToken) {
     return !token.exemptFromProtocolYieldFee && token.priceRateProvider && token.priceRateProvider !== zeroAddress;
 }
 
-export function capturesYield(pool: PoolWithTypeAndFactory) {
-    return isWeightedPoolV2(pool) || isGyroEV2(pool) || pool.protocolVersion === 3;
-}
-
-export function isGyroPool(pool: PoolWithTypeAndFactory) {
-    return pool.type === 'GYROE';
-}
-
-export function isGyroEV2(pool: PoolWithTypeAndFactory) {
-    return pool.type === 'GYROE' && pool.version === 2;
+export function capturesYield(pool: PoolWithYieldMetadata) {
+    return pool.protocolVersion === 3;
 }

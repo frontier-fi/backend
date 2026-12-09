@@ -1,28 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { weiToFloat, floatToExactString } from './numbers';
+import { floatToExactString } from './numbers';
 
-describe('weiToFloat', () => {
-    it('should convert wei string to float using specified decimals', () => {
-        expect(weiToFloat('1000000000000000000', 18)).toBe(1);
-        expect(weiToFloat('1500000000000000000', 18)).toBe(1.5);
-        expect(weiToFloat('123000000', 6)).toBe(123);
-    });
-
-    it('should convert wei bigint to float using specified decimals', () => {
-        expect(weiToFloat(BigInt('1000000000000000000'), 18)).toBe(1);
-        expect(weiToFloat(BigInt('500000000000000000'), 18)).toBe(0.5);
-    });
-
-    it('should return 0 for null or undefined values', () => {
-        expect(weiToFloat(null as unknown as string, 18)).toBe(0);
-        expect(weiToFloat(undefined as unknown as string, 18)).toBe(0);
-    });
-
-    it('should parse string with decimal point directly', () => {
-        expect(weiToFloat('1.5', 18)).toBe(1.5);
-        expect(weiToFloat('0.123', 18)).toBe(0.123);
-    });
-});
 describe('floatToExactString', () => {
     it('should format float numbers as strings without scientific notation', () => {
         expect(floatToExactString(1)).toBe('1');

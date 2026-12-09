@@ -1,8 +1,6 @@
 import { AbiParameterToPrimitiveType, ExtractAbiFunction } from 'abitype';
-import { ViemClient } from '../../types';
 import VaultV3Abi from '../abis/VaultV3';
 import { formatEther, formatUnits } from 'viem';
-import { multicallViem } from '../../../web3/multicaller-viem';
 import { decodeDecimalDiffs } from './parse-helper';
 
 // TODO: Find out if we need to do that,
@@ -18,30 +16,6 @@ type PoolTokenRates = [
     AbiParameterToPrimitiveType<ExtractAbiFunction<typeof VaultV3Abi, 'getPoolTokenRates'>['outputs'][0]>, // decimalScalingFactors
     AbiParameterToPrimitiveType<ExtractAbiFunction<typeof VaultV3Abi, 'getPoolTokenRates'>['outputs'][1]>, // tokenRates
 ];
-
-export interface PoolDataV3 {
-    poolDynamicData: {
-        id: string;
-        totalShares: string;
-        totalSharesNum: number;
-        swapFee: string;
-        aggregateSwapFee?: string;
-        aggregateYieldFee?: string;
-        isPaused: boolean;
-        isInRecoveryMode: boolean;
-        blockNumber: number;
-    };
-    poolToken: {
-        id: string;
-        index: number;
-        address: string;
-        balance: string;
-        priceRateProvider: string;
-        priceRate: string;
-        scalingFactor: string;
-        exemptFromProtocolYieldFee: boolean;
-    }[];
-}
 
 export const poolDataCalls = (pool: string, vault: string, blockNumber: bigint) => [
     {
@@ -108,16 +82,3 @@ export const poolDataCalls = (pool: string, vault: string, blockNumber: bigint) 
         args: [pool as `0x${string}`],
     },
 ];
-
-export async function fetchPoolData(
-    vault: string,
-    pools: string[],
-    client: ViemClient,
-    blockNumber: bigint,
-): Promise<{ [address: string]: PoolDataV3 }> {
-    const calls = pools.map((pool) => poolDataCalls(pool, vault, blockNumber)).flat();
-
-    const results = await multicallViem<{ [address: string]: PoolDataV3 }>(client, calls, blockNumber);
-
-    return results;
-}

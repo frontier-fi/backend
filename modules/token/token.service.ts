@@ -20,14 +20,12 @@ import {
     QueryTokenGetTokensArgs,
 } from '../../apps/api/gql/generated-schema';
 import { createHash } from 'node:crypto';
-import { Dictionary } from 'lodash';
 import config from '../../config';
 import { addressesMatch, normalizeAddress } from '../web3/addresses';
 import { BoundedLruCache } from '../common/bounded-cache';
 import { stableStringify } from '../common/stable-stringify';
 
 const TOKEN_PRICES_CACHE_KEY = `token:prices:current`;
-const TOKEN_PRICES_24H_AGO_CACHE_KEY = `token:prices:24h-ago`;
 const ALL_TOKENS_CACHE_KEY = `tokens:all`;
 const ERC4626_REVIEW_DATA_CACHE_KEY = `erc4626:review-data`;
 const TOKEN_DEFINITIONS_TTL_MS = 30 * 1000;
@@ -69,17 +67,6 @@ export class TokenService {
         });
         this.inFlight.set(scopedKey, promise);
         return promise;
-    }
-
-    public async getToken(address: string, chain: Chain): Promise<PrismaToken | null> {
-        return prisma.prismaToken.findUnique({
-            where: {
-                address_chain: {
-                    address: normalizeAddress(address),
-                    chain,
-                },
-            },
-        });
     }
 
     /**
@@ -204,20 +191,6 @@ export class TokenService {
                     !token.types.includes('BPT'),
             )
             .filter((token) => types.every((type) => token.types.includes(type)));
-
-        // Use once prisma is setup with relationJoins, otherwise fails with too many bindings
-        // if (args.where?.typeIn) {
-        //     where.types = { some: { type: { in: args.where.typeIn } } };
-        // }
-        // const tokens = await prisma.prismaToken
-        //     .findMany({
-        //         where,
-        //         include: {
-        //             types: true,
-        //         },
-        //         orderBy: { tvl: 'desc' },
-        //     })
-        //     .then((tokens) => tokens.map((token) => ({ ...token, types: token.types.map((type) => type.type) || [] })));
 
         for (const chain of chains) {
             const weth = tokens.find(
@@ -364,22 +337,8 @@ export class TokenService {
         return tokenPrices;
     }
 
-    public async getTokenPricesForChains(chains: Chain[]): Promise<Dictionary<PrismaTokenCurrentPrice[]>> {
-        const response: Dictionary<PrismaTokenCurrentPrice[]> = {};
-
-        for (const chain of chains) {
-            response[chain] = await this.getTokenPrices(chain);
-        }
-
-        return response;
-    }
-
     public async getCurrentTokenPrices(chains: Chain[]): Promise<PrismaTokenCurrentPrice[]> {
         return this.tokenPriceService.getCurrentTokenPrices(chains);
-    }
-
-    public getPriceForToken(tokenPrices: PrismaTokenCurrentPrice[], tokenAddress: string, chain: Chain): number {
-        return this.tokenPriceService.getPriceForToken(tokenPrices, tokenAddress, chain);
     }
 
     public async getTokenDynamicData(tokenAddress: string, chain: Chain): Promise<PrismaTokenDynamicData | null> {

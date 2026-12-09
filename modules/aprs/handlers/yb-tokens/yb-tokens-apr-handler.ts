@@ -91,12 +91,8 @@ export class YbTokensAprHandler implements AprHandler {
                 let userApr = token.apr * token.share;
 
                 // Apply yield fee if applicable
-                let fee = 0;
                 if (collectsYieldFee(pool) && tokenCollectsYieldFee(token) && pool.dynamicData) {
-                    fee =
-                        pool.protocolVersion === 3
-                            ? parseFloat(pool.dynamicData.aggregateYieldFee || '0.1')
-                            : parseFloat(pool.dynamicData.protocolYieldFee || '0');
+                    const fee = parseFloat(pool.dynamicData.aggregateYieldFee || '0.1');
 
                     userApr = userApr * (1 - fee);
                 }

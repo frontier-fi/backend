@@ -108,15 +108,13 @@ export class PathGraph {
             throw new SorAbortError();
         }
 
-        const isHyperEvm = tokenIn.chainId === 999;
-
         // apply defaults, allowing caller override whatever they'd like
         const config: PathGraphTraversalConfig = {
             maxDepth: DEFAULT_MAX_DEPTH,
             maxDepthFallback: DEFAULT_MAX_DEPTH_FALLBACK,
             maxQueue: 1_000_000,
             maxTokenPaths: 50,
-            maxBuffersInPath: isHyperEvm ? 2 : 5, // limited only on HyperEvm due to gas cost limits on small blocks - virtually unlimited otherwise
+            maxBuffersInPath: 5,
             maxCandidatesPerTokenPath: 20,
             maxCandidatesGlobally: 100,
             minSwapAmountRatio: 0.1, // Default to 10% so asymmetric split partners (e.g. 75/25, 90/10) are retained

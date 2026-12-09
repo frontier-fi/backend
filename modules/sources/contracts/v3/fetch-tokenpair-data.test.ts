@@ -44,7 +44,6 @@ describe('fetchTokenPairData', () => {
                     {
                         id: deepPoolId,
                         address: deepPoolId,
-                        protocolVersion: 3,
                         dynamicData: { totalLiquidity: 20_000, totalShares: '20000' },
                         tokens: [
                             {
@@ -67,7 +66,6 @@ describe('fetchTokenPairData', () => {
                         // Asymmetric pool like Sepolia w5ec: $1,212 total TVL, but only $0.50 on the USDC side
                         id: skewedPoolId,
                         address: skewedPoolId,
-                        protocolVersion: 3,
                         dynamicData: { totalLiquidity: 1_212, totalShares: '1212' },
                         tokens: [
                             {

@@ -315,7 +315,7 @@ export class PoolGqlLoaderService {
             vaultVersion: pool.protocolVersion,
             decimals: 18,
             dynamicData: this.getPoolDynamicData(pool),
-            poolTokens: pool.tokens.map((token) => mapPoolToken(token, pool.protocolVersion)),
+            poolTokens: pool.tokens.map((token) => mapPoolToken(token)),
             userBalance: this.getUserBalance(pool, userWalletbalances),
             categories: filterValidPoolFilterCategories(pool.categories),
             tags: pool.categories,
@@ -633,7 +633,7 @@ export class PoolGqlLoaderService {
             decimals: 18,
             owner: pool.swapFeeManager, // Keep for backwards compatibility
             dynamicData: this.getPoolDynamicData(pool),
-            poolTokens: pool.tokens.map((token) => mapPoolToken(token, pool.protocolVersion)),
+            poolTokens: pool.tokens.map((token) => mapPoolToken(token)),
             userBalance: this.getUserBalance(pool, userWalletbalances),
             vaultVersion: poolWithoutTypeData.protocolVersion,
             categories: filterValidPoolFilterCategories(pool.categories),

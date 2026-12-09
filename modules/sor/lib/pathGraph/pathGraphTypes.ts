@@ -1,24 +1,6 @@
 import { Token } from '@frontier-fi/maths';
 import { BasePool } from '../basePool';
 
-export interface PoolTokenPair {
-    id: string;
-    pool: BasePool;
-    tokenIn: Token;
-    tokenOut: Token;
-}
-
-export type PoolAddressDictionary = {
-    [address: string]: BasePool;
-};
-
-export type PoolPairMap = {
-    [tokenInTokenOut: string]: {
-        poolPair: PoolTokenPair;
-        normalizedLiquidity: bigint;
-    }[];
-};
-
 export interface PathGraphTraversalConfig {
     minDepth?: number;
     maxDepth: number;

@@ -1,17 +1,12 @@
 import { TokenPriceItem } from '../token-types';
 import { prisma } from '../../../prisma/prisma-client';
-import _ from 'lodash';
-import { timestampRoundedUpToNearestHour } from '../../common/time';
 import { Chain, PrismaTokenCurrentPrice, PrismaTokenPrice } from '@prisma/client';
 import moment from 'moment-timezone';
 import { GqlTokenChartDataRange } from '../../../apps/api/gql/generated-schema';
-import { Cache, CacheClass } from 'memory-cache';
 import config from '../../../config';
 import { addressesMatch } from '../../web3/addresses';
 
 export class TokenPriceService {
-    cache: CacheClass<string, any> = new Cache<string, any>();
-
     public async getCurrentTokenPrices(chains: Chain[]): Promise<PrismaTokenCurrentPrice[]> {
         const tokenPrices = await prisma.prismaTokenCurrentPrice.findMany({
             where: { chain: { in: chains } },
@@ -22,38 +17,6 @@ export class TokenPriceService {
         this.addNativeEthPrice(chains, tokenPrices);
 
         return tokenPrices;
-    }
-
-    public async getTokenPricesFrom24hAgo(chains: Chain[]): Promise<PrismaTokenCurrentPrice[]> {
-        const oneDayAgo = moment().subtract(24, 'hours').unix();
-        const twoDaysAgo = moment().subtract(48, 'hours').unix();
-        const tokenPrices = await prisma.prismaTokenPrice.findMany({
-            orderBy: { timestamp: 'desc' },
-            where: { timestamp: { lte: oneDayAgo, gte: twoDaysAgo }, chain: { in: chains } },
-        });
-
-        const distinctTokenPrices = tokenPrices.filter(
-            (price, i, self) =>
-                self.findIndex((t) => t.tokenAddress === price.tokenAddress && t.chain === price.chain) === i,
-        );
-
-        // also add ETH price (0xeee..)
-        this.addNativeEthPrice(chains, distinctTokenPrices);
-
-        return distinctTokenPrices.map((tokenPrice) => ({
-            id: `${tokenPrice.tokenAddress}-${tokenPrice.timestamp}`,
-            ...tokenPrice,
-            updatedBy: null,
-        }));
-    }
-
-    public getPriceForToken(tokenPrices: PrismaTokenCurrentPrice[], tokenAddress: string, chain: Chain): number {
-        const tokenPrice = tokenPrices.find(
-            (tokenPrice) =>
-                tokenPrice.tokenAddress.toLowerCase() === tokenAddress.toLowerCase() && tokenPrice.chain === chain,
-        );
-
-        return tokenPrice?.price || 0;
     }
 
     public async getTokenPricesForRange(
@@ -154,22 +117,6 @@ export class TokenPriceService {
         return items;
     }
 
-    public async deleteTokenPrice({
-        timestamp,
-        tokenAddress,
-        chain,
-    }: {
-        tokenAddress: string;
-        timestamp: number;
-        chain: Chain;
-    }): Promise<boolean> {
-        const response = await prisma.prismaTokenPrice.delete({
-            where: { tokenAddress_timestamp_chain: { tokenAddress, timestamp, chain: chain } },
-        });
-
-        return !!response;
-    }
-
     private getStartTimestampFromRange(range: GqlTokenChartDataRange): number {
         switch (range) {
             case 'SEVEN_DAY':
@@ -193,34 +140,6 @@ export class TokenPriceService {
             await prisma.$executeRaw`DELETE FROM "PrismaTokenPrice" WHERE DATE(to_timestamp(timestamp)) != to_timestamp(timestamp) AND to_timestamp(timestamp) < CURRENT_DATE - INTERVAL '100 days'`;
 
         return deleted;
-    }
-
-    private async updateCandleStickData(chain: Chain) {
-        const timestamp = timestampRoundedUpToNearestHour();
-        const tokenPrices = await prisma.prismaTokenPrice.findMany({
-            where: { timestamp, chain: chain },
-        });
-        let operations: any[] = [];
-
-        for (const tokenPrice of tokenPrices) {
-            operations.push(
-                prisma.prismaTokenPrice.update({
-                    where: {
-                        tokenAddress_timestamp_chain: {
-                            tokenAddress: tokenPrice.tokenAddress,
-                            timestamp,
-                            chain: chain,
-                        },
-                    },
-                    data: {
-                        high: Math.max(tokenPrice.high, tokenPrice.price),
-                        low: Math.min(tokenPrice.low, tokenPrice.price),
-                    },
-                }),
-            );
-        }
-
-        await Promise.all(operations);
     }
 
     private addNativeEthPrice(chains: Chain[], tokenPrices: { tokenAddress: string; chain: Chain }[]) {
