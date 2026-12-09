@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Chain } from '@prisma/client';
 
-const { mockPoolFindMany, mockPoolUpdate, mockAprItemFindMany, mockTransaction } = vi.hoisted(() => ({
-    mockPoolFindMany: vi.fn(),
-    mockPoolUpdate: vi.fn((args: unknown) => args),
-    mockAprItemFindMany: vi.fn(),
-    mockTransaction: vi.fn(),
+const { mockPoolFindMany, mockPoolUpdate, mockAprItemFindMany, mockTransaction, mockClearSorPoolsCache } = vi.hoisted(
+    () => ({
+        mockPoolFindMany: vi.fn(),
+        mockPoolUpdate: vi.fn((args: unknown) => args),
+        mockAprItemFindMany: vi.fn(),
+        mockTransaction: vi.fn(),
+        mockClearSorPoolsCache: vi.fn(),
+    }),
+);
+
+vi.mock('../../sor/utils/data', () => ({
+    clearSorPoolsCache: mockClearSorPoolsCache,
 }));
 
 vi.mock('../../../prisma/prisma-client', () => ({
@@ -91,5 +98,34 @@ describe('syncTags', () => {
         for (const where of findManyCallsWithChain) {
             expect(where.chain).toBe(Chain.SEPOLIA);
         }
+        expect(mockClearSorPoolsCache).not.toHaveBeenCalled();
+    });
+
+    it('invalidates the SOR pools cache when pool categories change (e.g. BLACK_LISTED added)', async () => {
+        const poolId = '0x1111111111111111111111111111111111111111';
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                if (url.includes('pools/tags')) {
+                    return {
+                        ok: true,
+                        json: async () => [{ id: 'BLACKLISTED', pools: [poolId], tokens: {} }],
+                    };
+                }
+                return { ok: true, json: async () => [] };
+            }),
+        );
+        mockPoolFindMany
+            .mockResolvedValueOnce([]) // getPoolHookTags
+            .mockResolvedValueOnce([{ chain: Chain.BASE, id: poolId, categories: [] }]); // dbPools
+
+        await syncTags();
+
+        expect(mockPoolUpdate).toHaveBeenCalledWith({
+            where: { id_chain: { id: poolId, chain: Chain.BASE } },
+            data: { categories: ['BLACK_LISTED'] },
+        });
+        expect(mockTransaction).toHaveBeenCalledTimes(1);
+        expect(mockClearSorPoolsCache).toHaveBeenCalledTimes(1);
     });
 });

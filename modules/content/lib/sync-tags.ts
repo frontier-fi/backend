@@ -4,6 +4,7 @@ import _ from 'lodash';
 import { chainIdToChain } from '../../../config/chain-id-to-chain';
 import { HookData } from '../../../prisma/prisma-types';
 import { contentSources } from '../../../config/content-sources';
+import { clearSorPoolsCache } from '../../sor/utils/data';
 
 type TagItem = {
     id: string;
@@ -135,6 +136,7 @@ export const syncTags = async (): Promise<void> => {
 
     if (queries.length > 0) {
         await prisma.$transaction(queries);
+        clearSorPoolsCache();
     }
 };
 
