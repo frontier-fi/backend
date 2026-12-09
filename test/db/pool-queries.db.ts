@@ -1,5 +1,6 @@
 import { Chain, PrismaLastBlockSyncedCategory, PrismaPoolAprType, PrismaPoolType } from '@prisma/client';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { zeroAddress } from 'viem';
 import { syncIncentivizedCategory } from '../../modules/actions/pool/sync-incentivized-category';
 import { syncTvl } from '../../modules/actions/token/sync-tvl';
 import { AprRepository } from '../../modules/aprs/apr-repository';
@@ -14,6 +15,7 @@ describe('Pool search, TVL, category, APR, and holder-count raw SQL against Post
     const poolA = '0x0000000000000000000000000000000000000301';
     const poolB = '0x0000000000000000000000000000000000000302';
     const blacklistedPool = '0x0000000000000000000000000000000000000303';
+    const unreviewedRateProvider = '0x0000000000000000000000000000000000000501';
 
     beforeEach(async () => {
         await resetTestDatabase();
@@ -150,6 +152,150 @@ describe('Pool search, TVL, category, APR, and holder-count raw SQL against Post
 
     afterAll(async () => {
         await prisma.$disconnect();
+    });
+
+    async function setUpReviewEligibility() {
+        await prisma.prismaPoolToken.update({
+            where: { id_chain: { id: `${poolA}-${tokenA}`, chain: Chain.SEPOLIA } },
+            data: { priceRateProvider: unreviewedRateProvider },
+        });
+        await prisma.prismaPoolToken.update({
+            where: { id_chain: { id: `${poolB}-${tokenB}`, chain: Chain.SEPOLIA } },
+            data: { priceRateProvider: zeroAddress },
+        });
+        // Only a true review for this chain and provider can approve poolA.
+        await prisma.prismaPriceRateProviderData.createMany({
+            data: [
+                {
+                    chain: Chain.SEPOLIA,
+                    rateProviderAddress: unreviewedRateProvider,
+                    tokenAddress: tokenA,
+                    reviewed: false,
+                },
+                {
+                    chain: Chain.BASE,
+                    rateProviderAddress: unreviewedRateProvider,
+                    tokenAddress: tokenA,
+                    reviewed: true,
+                },
+                {
+                    chain: Chain.SEPOLIA,
+                    rateProviderAddress: '0x0000000000000000000000000000000000000502',
+                    tokenAddress: tokenA,
+                    reviewed: true,
+                },
+            ],
+        });
+    }
+
+    it('filters unreviewed rate providers before pagination', async () => {
+        await setUpReviewEligibility();
+        const loader = new PoolGqlLoaderService();
+
+        const pools = await loader.getPools({
+            first: 1,
+            orderBy: 'totalLiquidity',
+            orderDirection: 'desc',
+            where: { chainIn: [Chain.SEPOLIA], reviewedOnly: true },
+        });
+        expect(pools.map((pool) => pool.id)).toEqual([poolB]);
+    });
+
+    it('counts only reviewed-eligible pools', async () => {
+        await setUpReviewEligibility();
+
+        const count = await new PoolGqlLoaderService().getPoolsCount({
+            where: { chainIn: [Chain.SEPOLIA], reviewedOnly: true },
+        });
+
+        expect(count).toBe(1);
+    });
+
+    it('includes a pool once its provider has a matching review on the same chain', async () => {
+        await setUpReviewEligibility();
+        await prisma.prismaPriceRateProviderData.update({
+            where: {
+                chain_rateProviderAddress: {
+                    chain: Chain.SEPOLIA,
+                    rateProviderAddress: unreviewedRateProvider,
+                },
+            },
+            data: { reviewed: true },
+        });
+
+        const loader = new PoolGqlLoaderService();
+        const pools = await loader.getPools({
+            first: 1,
+            orderBy: 'totalLiquidity',
+            orderDirection: 'desc',
+            where: { chainIn: [Chain.SEPOLIA], reviewedOnly: true },
+        });
+        const count = await loader.getPoolsCount({ where: { chainIn: [Chain.SEPOLIA], reviewedOnly: true } });
+
+        expect(pools.map((pool) => pool.id)).toEqual([poolA]);
+        expect(count).toBe(2);
+    });
+
+    it('applies reviewed-only eligibility before text-search pagination and count', async () => {
+        await setUpReviewEligibility();
+        const loader = new PoolGqlLoaderService();
+
+        const pools = await loader.getPools({
+            first: 1,
+            textSearch: 'Frontier',
+            orderBy: 'totalLiquidity',
+            orderDirection: 'desc',
+            where: { chainIn: [Chain.SEPOLIA], reviewedOnly: true },
+        });
+        const count = await loader.getPoolsCount({
+            textSearch: 'Frontier',
+            where: { chainIn: [Chain.SEPOLIA], reviewedOnly: true },
+        });
+
+        expect(pools.map((pool) => pool.id)).toEqual([poolB]);
+        expect(count).toBe(1);
+    });
+
+    it('excludes unreviewed pools when ordering a user portfolio by balance', async () => {
+        await setUpReviewEligibility();
+        const userAddress = '0x0000000000000000000000000000000000000401';
+        await prisma.prismaUser.create({ data: { address: userAddress } });
+        await prisma.prismaUserWalletBalance.createMany({
+            data: [
+                {
+                    id: `${poolA}-${userAddress}`,
+                    chain: Chain.SEPOLIA,
+                    balance: '10',
+                    balanceNum: 10,
+                    userAddress,
+                    poolId: poolA,
+                    tokenAddress: poolA,
+                },
+                {
+                    id: `${poolB}-${userAddress}`,
+                    chain: Chain.SEPOLIA,
+                    balance: '1',
+                    balanceNum: 1,
+                    userAddress,
+                    poolId: poolB,
+                    tokenAddress: poolB,
+                },
+            ],
+        });
+
+        const loader = new PoolGqlLoaderService();
+        const pools = await loader.getPools({
+            first: 1,
+            orderBy: 'userbalanceUsd',
+            orderDirection: 'desc',
+            where: { chainIn: [Chain.SEPOLIA], userAddress, reviewedOnly: true },
+        });
+        const count = await loader.getPoolsCount({
+            where: { chainIn: [Chain.SEPOLIA], userAddress, reviewedOnly: true },
+        });
+
+        expect(pools.map((pool) => pool.id)).toEqual([poolB]);
+        expect(count).toBe(1);
     });
 
     it('executes full-text search via PoolGqlLoaderService and excludes BLACK_LISTED pools', async () => {

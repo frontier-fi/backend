@@ -135,6 +135,52 @@ export class PoolGqlLoaderService {
         }
     }
 
+    // Raw text searches apply the same eligibility rule in searchFilters before LIMIT/OFFSET.
+    private async withReviewedOnly(
+        query: Prisma.PrismaPoolFindManyArgs,
+        reviewedOnly?: boolean | null,
+        chainIn?: GqlChain[] | null,
+    ): Promise<Prisma.PrismaPoolFindManyArgs> {
+        if (!reviewedOnly) return query;
+
+        const reviews = await prisma.prismaPriceRateProviderData.findMany({
+            where: { reviewed: true, ...(chainIn != null ? { chain: { in: chainIn } } : {}) },
+            select: { chain: true, rateProviderAddress: true },
+        });
+        const reviewedProviders = new Map<Chain, string[]>();
+        for (const review of reviews) {
+            const providers = reviewedProviders.get(review.chain) ?? [];
+            providers.push(review.rateProviderAddress);
+            reviewedProviders.set(review.chain, providers);
+        }
+
+        return {
+            ...query,
+            where: {
+                AND: [
+                    query.where ?? {},
+                    {
+                        OR: (chainIn ?? Object.values(Chain)).map((chain) => ({
+                            chain,
+                            tokens: {
+                                every: {
+                                    OR: [
+                                        { priceRateProvider: null },
+                                        {
+                                            priceRateProvider: {
+                                                in: ['', zeroAddress, ...(reviewedProviders.get(chain) ?? [])],
+                                            },
+                                        },
+                                    ],
+                                },
+                            },
+                        })),
+                    },
+                ],
+            },
+        };
+    }
+
     public async getPools(args: QueryPoolGetPoolsArgs): Promise<GqlPoolMinimal[]> {
         const { first, skip } = validatePagination(args);
         validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
@@ -151,7 +197,11 @@ export class PoolGqlLoaderService {
                       { ...args, first: undefined, skip: undefined }
                     : { ...args, first, skip };
             const pools = await prisma.prismaPool.findMany({
-                ...this.mapQueryArgsToPoolQuery(queryArgs),
+                ...(await this.withReviewedOnly(
+                    this.mapQueryArgsToPoolQuery(queryArgs),
+                    args.where.reviewedOnly,
+                    args.where.chainIn,
+                )),
                 include: {
                     ...this.getPoolMinimalInclude(args.where.userAddress),
                 },
@@ -183,24 +233,9 @@ export class PoolGqlLoaderService {
                     : sortedPools.slice(effectiveSkip);
             }
 
-            if (args.where.reviewedOnly) {
-                // if a pool has a rateprovider that is non-zero address, it needs to have a review to be included in the results
-                return gqlPools.filter((pool) => {
-                    for (const token of pool.poolTokens) {
-                        if (token.priceRateProvider && token.priceRateProvider !== zeroAddress) {
-                            if (!token.priceRateProviderData?.reviewed) {
-                                return false;
-                            }
-                        }
-                    }
-                    return true;
-                });
-            }
-
             return gqlPools;
         }
 
-        const reviewedOnly = args.where?.reviewedOnly;
         let queryArgs: QueryPoolGetPoolsArgs = args;
 
         // Use full-text search using search_vector
@@ -271,7 +306,11 @@ export class PoolGqlLoaderService {
         }
 
         const pools = await prisma.prismaPool.findMany({
-            ...this.mapQueryArgsToPoolQuery(queryArgs),
+            ...(await this.withReviewedOnly(
+                this.mapQueryArgsToPoolQuery(queryArgs),
+                args.where?.reviewedOnly,
+                args.where?.chainIn,
+            )),
             include: this.getPoolInclude(),
         });
 
@@ -283,20 +322,6 @@ export class PoolGqlLoaderService {
 
             // load underlying token info into PoolTokenDetail
             await enrichWithErc4626Data(mappedPool.poolTokens, mappedPool.chain);
-        }
-
-        if (reviewedOnly) {
-            // if a pool has a rateprovider that is non-zero address, it needs to have a review to be included in the results
-            return gqlPools.filter((pool) => {
-                for (const token of pool.poolTokens) {
-                    if (token.priceRateProvider && token.priceRateProvider !== zeroAddress) {
-                        if (!token.priceRateProviderData?.reviewed) {
-                            return false;
-                        }
-                    }
-                }
-                return true;
-            });
         }
 
         return gqlPools;
@@ -370,7 +395,12 @@ export class PoolGqlLoaderService {
             // graphql type parsing doesnt seem to understand bigints
             return parseInt(searchResults[0].count as unknown as string);
         } else {
-            return prisma.prismaPool.count({ where: this.mapQueryArgsToPoolQuery(args).where });
+            const query = await this.withReviewedOnly(
+                this.mapQueryArgsToPoolQuery(args),
+                args.where?.reviewedOnly,
+                args.where?.chainIn,
+            );
+            return prisma.prismaPool.count({ where: query.where });
         }
     }
 
@@ -899,6 +929,20 @@ const searchFilters = (args: QueryPoolGetPoolsArgs): Prisma.Sql => {
     const minTvl = validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
     if (minTvl !== undefined) {
         conditions.push(Prisma.sql`d."totalLiquidity" >= ${minTvl}`);
+    }
+
+    if (args.where?.reviewedOnly) {
+        // Match withReviewedOnly's Prisma condition for regular list and count queries.
+        conditions.push(Prisma.sql`NOT EXISTS (
+            SELECT 1 FROM "PrismaPoolToken" pt
+            LEFT JOIN "PrismaPriceRateProviderData" review
+                ON review.chain = pt.chain AND review."rateProviderAddress" = pt."priceRateProvider"
+            WHERE pt."poolId" = p.id AND pt.chain = p.chain
+              AND pt."priceRateProvider" IS NOT NULL
+              AND pt."priceRateProvider" <> ''
+              AND pt."priceRateProvider" <> ${zeroAddress}
+              AND review.reviewed IS DISTINCT FROM TRUE
+        )`);
     }
 
     return Prisma.join(conditions, ' AND ');

@@ -1,5 +1,6 @@
-import { Chain } from '@prisma/client';
+import { Chain, PrismaPriceRateProviderData } from '@prisma/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { zeroAddress } from 'viem';
 import { prisma } from '../../../prisma/prisma-client';
 import * as contentControllerModule from '../../content/content-controller';
 import { PoolGqlLoaderService } from './pool-gql-loader.service';
@@ -8,6 +9,69 @@ import { tokenService } from '../../token/token.service';
 
 describe('PoolGqlLoaderService', () => {
     const loader = new PoolGqlLoaderService();
+    const reviewedProvider = (chain: Chain, rateProviderAddress: string): PrismaPriceRateProviderData => ({
+        chain,
+        rateProviderAddress,
+        tokenAddress: rateProviderAddress,
+        reviewed: true,
+        name: null,
+        summary: null,
+        reviewUrl: null,
+        warnings: null,
+        upgradableComponents: null,
+    });
+
+    it('limits the reviewed-provider lookup to requested chains', async () => {
+        const provider = '0x0000000000000000000000000000000000000099';
+        const reviewLookup = vi
+            .spyOn(prisma.prismaPriceRateProviderData, 'findMany')
+            .mockResolvedValue([reviewedProvider(Chain.SEPOLIA, provider)]);
+        const poolLookup = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+        await loader.getPools({ first: 1, where: { chainIn: [Chain.SEPOLIA], reviewedOnly: true } });
+
+        expect(reviewLookup).toHaveBeenCalledWith({
+            where: { reviewed: true, chain: { in: [Chain.SEPOLIA] } },
+            select: { chain: true, rateProviderAddress: true },
+        });
+        const where = poolLookup.mock.calls[0][0]?.where as { AND: unknown[] };
+        expect((where.AND[1] as { OR: unknown[] }).OR).toEqual([
+            {
+                chain: Chain.SEPOLIA,
+                tokens: {
+                    every: {
+                        OR: [{ priceRateProvider: null }, { priceRateProvider: { in: ['', zeroAddress, provider] } }],
+                    },
+                },
+            },
+        ]);
+    });
+
+    it('loads reviews for every chain when no chain filter is supplied', async () => {
+        const provider = '0x0000000000000000000000000000000000000098';
+        const reviewLookup = vi
+            .spyOn(prisma.prismaPriceRateProviderData, 'findMany')
+            .mockResolvedValue([reviewedProvider(Chain.BASE, provider)]);
+        const poolCount = vi.spyOn(prisma.prismaPool, 'count').mockResolvedValue(0);
+
+        await loader.getPoolsCount({ where: { reviewedOnly: true } });
+
+        expect(reviewLookup).toHaveBeenCalledWith({
+            where: { reviewed: true },
+            select: { chain: true, rateProviderAddress: true },
+        });
+        const where = poolCount.mock.calls[0][0]?.where as { AND: unknown[] };
+        const reviewFilter = where.AND[1] as { OR: { chain: Chain; tokens: unknown }[] };
+        expect(reviewFilter.OR.map((condition) => condition.chain)).toEqual(Object.values(Chain));
+        expect(reviewFilter.OR.find((condition) => condition.chain === Chain.BASE)).toEqual({
+            chain: Chain.BASE,
+            tokens: {
+                every: {
+                    OR: [{ priceRateProvider: null }, { priceRateProvider: { in: ['', zeroAddress, provider] } }],
+                },
+            },
+        });
+    });
 
     it('applies address and symbol token restrictions inside both paginated search and count SQL', async () => {
         const address = '0x00000000000000000000000000000000000000aa';
@@ -217,7 +281,7 @@ describe('PoolGqlLoaderService', () => {
             upgradeableComponents: [],
         });
 
-        // PoolGqlLoaderService.enrichWithRateproviderData also populates explicit unreviewed data and filters when reviewedOnly is true
+        // PoolGqlLoaderService.enrichWithRateproviderData also populates explicit unreviewed data.
         vi.spyOn(prisma.prismaPriceRateProviderData, 'findUnique').mockResolvedValue(null);
         const gqlPoolMock: any = {
             id: '0xpool2',
