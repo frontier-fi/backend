@@ -4,6 +4,10 @@ extend type Query {
     """
     tokenGetTokens(chains: [GqlChain!]!, where: GqlTokenFilter): [GqlToken!]!
     """
+    Returns all reviewed price rate providers for a given chain or chains, independent of PrismaToken rows
+    """
+    tokenGetRateProviders(chains: [GqlChain!]!): [GqlTokenPriceRateProvider!]!
+    """
     Returns all current prices for allowed tokens for a given chain or chains
     """
     tokenGetCurrentPrices(chains: [GqlChain!]!): [GqlTokenPrice!]!
@@ -216,6 +220,24 @@ type GqlTokenDynamicData {
     The timestamp when the data was last updated
     """
     updatedAt: String!
+}
+
+"""
+Represents a reviewed price rate provider entry keyed by chain and token address
+"""
+type GqlTokenPriceRateProvider {
+    """
+    The chain the token and rate provider are deployed on
+    """
+    chain: GqlChain!
+    """
+    The token address the rate provider prices
+    """
+    tokenAddress: String!
+    """
+    The reviewed price rate provider metadata
+    """
+    priceRateProviderData: GqlPriceRateProviderData!
 }
 
 """

@@ -8,6 +8,9 @@ const resolvers: Resolvers = {
         tokenGetTokens: async (_parent, args, context) => {
             return tokenService.getTokenDefinitions(args);
         },
+        tokenGetRateProviders: async (_parent, { chains }) => {
+            return tokenService.getRateProviders(chains);
+        },
         tokenGetCurrentPrices: async (_parent, { chains }, context) => {
             const prices = await tokenService.getCurrentTokenPrices(chains);
 
