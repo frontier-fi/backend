@@ -28,8 +28,8 @@ export function ContentController() {
         async syncTokenContentData() {
             const chains = Object.keys(config) as Chain[];
 
-            // Sync tokenlist (including explicit coingeckoId overrides and BPT tags) first,
-            // then fill missing CoinGecko IDs for any remaining unmapped tokens.
+            // Sync token metadata overrides (and pre-seed any missing override tokens) first,
+            // then fill missing CoinGecko IDs for remaining non-BPT, non-ERC4626 tokens.
             await syncTokenContentData(chains);
             try {
                 await coingeckoDataService.syncCoingeckoIds();

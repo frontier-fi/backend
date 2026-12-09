@@ -5,8 +5,7 @@ import { prismaTokenFactory } from '../../test/factories/prismaToken.factory';
 import { TokenPriceService } from './lib/token-price.service';
 import { TokenService } from './token.service';
 
-const nativeLogo =
-    'https://raw.githubusercontent.com/frontier-fi/tokenlists/main/src/assets/images/tokens/0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png';
+const nativeLogo = 'https://raw.githubusercontent.com/frontier-fi/metadata/main/tokens/images/eth.png';
 const wrappedLogo = 'https://coin-images.coingecko.com/coins/images/2518/large/weth.png?1696503332';
 const nativeConfig = config.SEPOLIA.eth;
 
