@@ -4,6 +4,7 @@ import { TokenPriceService } from './lib/token-price.service';
 import {
     Chain,
     Prisma,
+    PrismaPriceRateProviderData,
     PrismaToken,
     PrismaTokenCurrentPrice,
     PrismaTokenDynamicData,
@@ -17,6 +18,7 @@ import {
     GqlPriceRateProviderData,
     GqlToken,
     GqlTokenChartDataRange,
+    GqlTokenPriceRateProvider,
     QueryTokenGetTokensArgs,
 } from '../../apps/api/gql/generated-schema';
 import { createHash } from 'node:crypto';
@@ -29,10 +31,28 @@ import { stableStringify } from '../common/stable-stringify';
 const TOKEN_PRICES_CACHE_KEY = `token:prices:current`;
 const TOKEN_PRICES_24H_AGO_CACHE_KEY = `token:prices:24h-ago`;
 const ALL_TOKENS_CACHE_KEY = `tokens:all`;
+const RATE_PROVIDERS_CACHE_KEY = `token:rate-providers`;
+const RATE_PROVIDERS_TTL_MS = 5 * 60 * 1000;
 const ERC4626_REVIEW_DATA_CACHE_KEY = `erc4626:review-data`;
 const TOKEN_DEFINITIONS_TTL_MS = 30 * 1000;
 const TOKEN_DEFINITIONS_MAX_ENTRIES = 64;
 const TOKEN_DEFINITIONS_MAX_BYTES = 8 * 1024 * 1024;
+
+function mapPriceRateProviderData(provider: PrismaPriceRateProviderData): GqlPriceRateProviderData {
+    return {
+        address: provider.rateProviderAddress,
+        reviewed: provider.reviewed,
+        name: provider.name,
+        summary: provider.summary,
+        reviewFile: provider.reviewUrl,
+        warnings: provider.warnings?.split(',').filter(Boolean) || [],
+        upgradeableComponents:
+            (provider.upgradableComponents as {
+                implementationReviewed: string;
+                entryPoint: string;
+            }[]) || [],
+    };
+}
 
 export class TokenService {
     cache: CacheClass<string, any>;
@@ -253,6 +273,33 @@ export class TokenService {
         }));
     }
 
+    public async getRateProviders(chains: Chain[]): Promise<GqlTokenPriceRateProvider[]> {
+        if (chains.length === 0) {
+            return [];
+        }
+
+        let allRateProviders: GqlTokenPriceRateProvider[] | null = this.cache.get(RATE_PROVIDERS_CACHE_KEY);
+        if (!allRateProviders) {
+            allRateProviders = await this.singleFlight(RATE_PROVIDERS_CACHE_KEY, async (generationAtStart) => {
+                const rows = await prisma.prismaPriceRateProviderData.findMany({
+                    orderBy: [{ chain: 'asc' }, { tokenAddress: 'asc' }, { rateProviderAddress: 'asc' }],
+                });
+                const mapped: GqlTokenPriceRateProvider[] = rows.map((row) => ({
+                    chain: row.chain as GqlChain,
+                    tokenAddress: row.tokenAddress,
+                    priceRateProviderData: mapPriceRateProviderData(row),
+                }));
+                if (mapped.length > 0 && generationAtStart === this.cacheGeneration) {
+                    this.cache.put(RATE_PROVIDERS_CACHE_KEY, mapped, RATE_PROVIDERS_TTL_MS);
+                }
+                return mapped;
+            });
+        }
+
+        const chainSet = new Set<string>(chains);
+        return allRateProviders.filter((entry) => chainSet.has(entry.chain));
+    }
+
     private async getPriceRateProviderData(
         tokens: PrismaToken[],
         chains?: Chain[],
@@ -285,22 +332,14 @@ export class TokenService {
             );
 
             if (providersForToken.length === 1) {
-                priceRateProviderDataResult[key] = {
-                    ...providersForToken[0],
-                    warnings: providersForToken[0].warnings?.split(',').filter(Boolean) || [],
-                    address: providersForToken[0].rateProviderAddress,
-                };
+                priceRateProviderDataResult[key] = mapPriceRateProviderData(providersForToken[0]);
             } else if (providersForToken.length > 1) {
                 // need to find the "preferred" price rate provider
                 // only return the safe one
                 // if all are reviewed and safe, we can just return the first one
                 for (const provider of providersForToken) {
                     if (provider.reviewed && provider.summary === 'safe') {
-                        priceRateProviderDataResult[key] = {
-                            ...provider,
-                            warnings: provider.warnings?.split(',').filter(Boolean) || [],
-                            address: provider.rateProviderAddress,
-                        };
+                        priceRateProviderDataResult[key] = mapPriceRateProviderData(provider);
                     }
                 }
             } else {

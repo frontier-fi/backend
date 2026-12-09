@@ -270,4 +270,116 @@ describe('TokenService single-flight and cache consolidation', () => {
         expect(cachedAfter.map((t) => t.address)).toEqual(['0xnew']);
         expect(loadAttempt).toBe(2);
     });
+
+    it('returns mapped rate providers filtered by chain, shares one cache, and skips empty or failed loads', async () => {
+        let failNext = false;
+        let rows: Array<Record<string, unknown>> = [
+            {
+                chain: 'MAINNET',
+                tokenAddress: '0xa3931d71877c0e7a3148cb7eb4463524fec27fbd',
+                rateProviderAddress: '0x1195be91e78ab25494c855826ff595eef784d47b',
+                reviewed: true,
+                name: 'SavingsUSDSRateProvider',
+                summary: 'safe',
+                reviewUrl: 'reviews/SavingsUSDSRateProvider.md',
+                warnings: 'market-rate,upgradeable',
+                upgradableComponents: [{ entryPoint: '0xproxy', implementationReviewed: 'yes' }],
+            },
+            {
+                chain: 'MONAD',
+                tokenAddress: '0x1b68626dca36c7fe922fd2d55e4f631d962de19c',
+                rateProviderAddress: '0x05ad8f5d0f9d8bd90739c06c83140f00d3bcbc3f',
+                reviewed: true,
+                name: 'ShMonadRateProvider',
+                summary: 'safe',
+                reviewUrl: 'reviews/ShMonadRateProvider.md',
+                warnings: '',
+                upgradableComponents: null,
+            },
+        ];
+
+        const findMany = vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockImplementation((async () => {
+            await Promise.resolve();
+            if (failNext) {
+                failNext = false;
+                throw new Error('rate providers db down');
+            }
+            return rows;
+        }) as any);
+
+        expect(await service.getRateProviders([])).toEqual([]);
+        expect(findMany).toHaveBeenCalledTimes(0);
+
+        const [mainnet, monad] = await Promise.all([
+            service.getRateProviders(['MAINNET']),
+            service.getRateProviders(['MONAD']),
+        ]);
+        expect(findMany).toHaveBeenCalledTimes(1);
+        expect(mainnet).toEqual([
+            {
+                chain: 'MAINNET',
+                tokenAddress: '0xa3931d71877c0e7a3148cb7eb4463524fec27fbd',
+                priceRateProviderData: {
+                    address: '0x1195be91e78ab25494c855826ff595eef784d47b',
+                    reviewed: true,
+                    name: 'SavingsUSDSRateProvider',
+                    summary: 'safe',
+                    reviewFile: 'reviews/SavingsUSDSRateProvider.md',
+                    warnings: ['market-rate', 'upgradeable'],
+                    upgradeableComponents: [{ entryPoint: '0xproxy', implementationReviewed: 'yes' }],
+                },
+            },
+        ]);
+        expect(monad).toEqual([
+            {
+                chain: 'MONAD',
+                tokenAddress: '0x1b68626dca36c7fe922fd2d55e4f631d962de19c',
+                priceRateProviderData: {
+                    address: '0x05ad8f5d0f9d8bd90739c06c83140f00d3bcbc3f',
+                    reviewed: true,
+                    name: 'ShMonadRateProvider',
+                    summary: 'safe',
+                    reviewFile: 'reviews/ShMonadRateProvider.md',
+                    warnings: [],
+                    upgradeableComponents: [],
+                },
+            },
+        ]);
+
+        // Subsequent call for both chains hits the shared cache
+        expect(await service.getRateProviders(['MAINNET', 'MONAD'])).toHaveLength(2);
+        expect(findMany).toHaveBeenCalledTimes(1);
+
+        // Cache invalidation reloads
+        service.invalidateTokenCaches();
+        await service.getRateProviders(['MAINNET']);
+        expect(findMany).toHaveBeenCalledTimes(2);
+
+        // Empty result is not cached
+        const fresh = new TokenService(new TokenPriceService());
+        rows = [];
+        expect(await fresh.getRateProviders(['MAINNET'])).toEqual([]);
+        rows = [
+            {
+                chain: 'BASE',
+                tokenAddress: '0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42',
+                rateProviderAddress: '0x1298d51c51a201614502f90f554549256f1121fe',
+                reviewed: true,
+                name: 'EURc Rate Provider',
+                summary: 'safe',
+                reviewUrl: null,
+                warnings: null,
+                upgradableComponents: null,
+            },
+        ];
+        expect(await fresh.getRateProviders(['BASE'])).toHaveLength(1);
+        expect(findMany).toHaveBeenCalledTimes(4);
+
+        // Failed load is not cached
+        const errorService = new TokenService(new TokenPriceService());
+        failNext = true;
+        await expect(errorService.getRateProviders(['BASE'])).rejects.toThrow('rate providers db down');
+        expect(await errorService.getRateProviders(['BASE'])).toHaveLength(1);
+        expect(findMany).toHaveBeenCalledTimes(6);
+    });
 });
