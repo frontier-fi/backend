@@ -15,25 +15,6 @@ extend type Query {
         chain: GqlChain!
         range: GqlTokenChartDataRange!
     ): [GqlHistoricalTokenPrice!]!
-    """
-    Returns dynamic data of a set of tokens such as price, market cap, etc.
-    """
-    tokenGetTokensDynamicData(addresses: [String!]!, chain: GqlChain!): [GqlTokenDynamicData!]!
-        @deprecated(reason: "Removed without replacement")
-    """
-    Returns dynamic data of a token such as price, market cap, etc.
-    """
-    tokenGetTokenDynamicData(address: String!, chain: GqlChain!): GqlTokenDynamicData
-        @deprecated(reason: "Removed without replacement")
-    """
-    Returns the price of a token priced in another token for a given range.
-    """
-    tokenGetRelativePriceChartData(
-        tokenIn: String!
-        tokenOut: String!
-        range: GqlTokenChartDataRange!
-        chain: GqlChain!
-    ): [GqlTokenPriceChartDataItem!]!
 }
 
 type GqlTokenPrice {
@@ -270,25 +251,6 @@ type GqlPriceRateProviderUpgradeableComponent {
     implementationReviewed: String!
 }
 
-type GqlTokenDynamicData {
-    id: String!
-    tokenAddress: String!
-    price: Float!
-    ath: Float!
-    atl: Float!
-    marketCap: String
-    fdv: String
-    high24h: Float!
-    low24h: Float!
-    priceChange24h: Float!
-
-    priceChangePercent24h: Float!
-    priceChangePercent7d: Float
-    priceChangePercent14d: Float
-    priceChangePercent30d: Float
-    updatedAt: String!
-}
-
 enum GqlTokenChartDataRange {
     SEVEN_DAY
     THIRTY_DAY
@@ -296,12 +258,6 @@ enum GqlTokenChartDataRange {
     ONE_HUNDRED_EIGHTY_DAY
     ONE_YEAR
     ALL
-}
-
-type GqlTokenPriceChartDataItem {
-    id: ID!
-    timestamp: Int!
-    price: AmountHumanReadable!
 }
 
 enum GqlTokenType {

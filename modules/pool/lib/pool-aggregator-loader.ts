@@ -12,7 +12,7 @@ import { EclpData, resolveStableAmp, StableData } from '../subgraph-pool';
 import { mapHookToGqlHook } from '../../sources/transformers';
 import { chainToChainId } from '../../../config/chain-id-to-chain';
 import { zeroAddress } from 'viem';
-import { validateNonNegativeFloat, validatePagination, validateTimestampRange } from '../../common/query-validation';
+import { validateNonNegativeFloat, validatePagination } from '../../common/query-validation';
 
 const aggregatorPrismaValidator = Prisma.validator<Prisma.PrismaPoolDefaultArgs>()({
     include: {
@@ -44,7 +44,6 @@ export class PoolAggregatorLoader {
     public async aggregatorPools(args: QueryAggregatorPoolsArgs): Promise<GqlPoolAggregator[]> {
         const { first, skip } = validatePagination(args);
         const minTvl = validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
-        validateTimestampRange(args.where?.createTime, 'createTime');
 
         const baseQuery: Prisma.PrismaPoolFindManyArgs = {
             take: first,
@@ -273,25 +272,9 @@ export class PoolAggregatorLoader {
                 yieldCapture48h: '0',
                 protocolYieldCapture24h: '0',
                 protocolYieldCapture48h: '0',
-                volume24hAth: '0',
-                volume24hAthTimestamp: 0,
-                volume24hAtl: '0',
-                volume24hAtlTimestamp: 0,
                 fees24h: '0',
                 fees48h: '0',
                 holdersCount: '0',
-                fees24hAth: '0',
-                fees24hAthTimestamp: 0,
-                fees24hAtl: '0',
-                fees24hAtlTimestamp: 0,
-                sharePriceAth: '0',
-                sharePriceAthTimestamp: 0,
-                sharePriceAtl: '0',
-                sharePriceAtlTimestamp: 0,
-                totalLiquidityAth: '0',
-                totalLiquidityAthTimestamp: 0,
-                totalLiquidityAtl: '0',
-                totalLiquidityAtlTimestamp: 0,
             },
             poolTokens: pool.tokens.map((token) => {
                 const underlying = token.token.underlyingTokenAddress

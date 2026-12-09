@@ -4,29 +4,23 @@ import {
     GqlSorSwapRoute,
     GqlSorSwapRouteHop,
     GqlSorGetSwapPaths,
-    GqlSorCallData,
     QuerySorGetSwapPathsArgs,
     GqlSorSwap,
 } from '../../../apps/api/gql/generated-schema';
-import { aGqlPoolMinimal } from '../../../apps/api/gql/schema/__mocks__/graphql';
 import { SwapKind, TokenAmount } from '@frontier-fi/maths';
 import { formatUnits } from 'viem';
 import { PathWithAmount } from '../lib/path';
 import { Chain } from '@prisma/client';
-import { addressesMatch, replaceZeroAddressWithEth } from '../../web3/addresses';
+import { replaceZeroAddressWithEth } from '../../web3/addresses';
 import { calculatePriceImpact, getInputAmount, getOutputAmount } from '../lib/utils/helpers';
 import { GetSwapPathsInput } from '../types';
 import { getTokenAmountHuman } from './helpers';
-import config from '../../../config';
 
 export async function mapToGetSwapPathsInput(
     args: QuerySorGetSwapPathsArgs,
 ): Promise<Omit<GetSwapPathsInput, 'protocolVersion'>> {
     const amountToken = args.swapType === 'EXACT_IN' ? args.tokenIn : args.tokenOut;
     const amount = await getTokenAmountHuman(amountToken, args.swapAmount, args.chain);
-    const wethIsEth =
-        addressesMatch(args.tokenIn, config[args.chain].eth.address) ||
-        addressesMatch(args.tokenOut, config[args.chain].eth.address);
 
     return {
         chain: args.chain,
@@ -34,16 +28,6 @@ export async function mapToGetSwapPathsInput(
         swapType: args.swapType,
         tokenIn: args.tokenIn,
         tokenOut: args.tokenOut,
-        queryBatchSwap: args.queryBatchSwap ?? false,
-        callDataInput: args.callDataInput
-            ? {
-                  receiver: args.callDataInput.receiver,
-                  sender: args.callDataInput.sender,
-                  slippagePercentage: args.callDataInput.slippagePercentage,
-                  deadline: args.callDataInput.deadline,
-                  wethIsEth,
-              }
-            : undefined,
         considerPoolsWithHooks: args.considerPoolsWithHooks ?? true,
         poolIds: args.poolIds ?? undefined,
     };
@@ -60,8 +44,6 @@ export async function mapToSorSwapPaths(
     let inputAmount = getInputAmount(paths);
     let outputAmount = getOutputAmount(paths);
 
-    // TODO: remove this once we fully deprecate queryBatchSwap and callDataInput
-    const callData: GqlSorCallData | undefined = undefined;
     let priceImpact: string | undefined;
     let priceImpactError: string | undefined;
     try {
@@ -74,7 +56,6 @@ export async function mapToSorSwapPaths(
 
     const sorPaths: GqlSorPath[] = paths.map((path) => ({
         protocolVersion,
-        vaultVersion: protocolVersion,
         inputAmountRaw: path.inputAmount.amount.toString(),
         outputAmountRaw: path.outputAmount.amount.toString(),
         tokens: path.tokens.map((token) => ({
@@ -93,7 +74,6 @@ export async function mapToSorSwapPaths(
 
     return {
         protocolVersion,
-        vaultVersion: protocolVersion,
         paths: sorPaths,
         swapType,
         swaps: mapSwaps(paths, swapKind),
@@ -116,7 +96,6 @@ export async function mapToSorSwapPaths(
             priceImpact: priceImpact,
             error: priceImpactError,
         },
-        callData,
     };
 }
 
@@ -157,11 +136,6 @@ function mapBatchSwap(path: PathWithAmount, share: number): GqlSorSwapRoute {
             tokenInAmount: formatUnits(path.amounts[stepIndex].amount, path.tokens[stepIndex].decimals),
             tokenOutAmount: formatUnits(path.amounts[stepIndex + 1].amount, path.tokens[stepIndex + 1].decimals),
             poolId: pool.id,
-            pool: aGqlPoolMinimal({
-                symbol: '',
-                address: pool.address,
-                poolTokens: [],
-            }),
         };
     });
 
@@ -187,11 +161,6 @@ function mapSingleSwap(path: PathWithAmount): GqlSorSwapRoute {
         tokenInAmount,
         tokenOut,
         tokenOutAmount,
-        pool: aGqlPoolMinimal({
-            symbol: '',
-            address: path.pools[0].address,
-            poolTokens: [],
-        }),
     };
 
     return {

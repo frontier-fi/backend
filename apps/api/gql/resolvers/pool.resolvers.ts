@@ -25,11 +25,6 @@ const balancerResolvers: Resolvers = {
             const pools = loader.aggregatorPools(args);
             return pools;
         },
-        poolGetAggregatorPools: async (_parent, args, context) => {
-            const loader = new PoolAggregatorLoader();
-            const pools = loader.aggregatorPools(args);
-            return pools;
-        },
         poolGetPoolsCount: async (_parent, args, context) => {
             return poolService.getPoolsCount(args);
         },
@@ -55,11 +50,6 @@ const balancerResolvers: Resolvers = {
                 fees24h: `${snapshot.fees24h}`,
                 surplus24h: `${snapshot.surplus24h}`,
                 swapsCount: `${snapshot.swapsCount}`,
-                // fill deprecated fields with empty arrays/strings
-                totalSwapVolume: `0`,
-                totalSwapFee: `0`,
-                totalSurplus: `0`,
-                holdersCount: `0`,
             }));
         },
     },

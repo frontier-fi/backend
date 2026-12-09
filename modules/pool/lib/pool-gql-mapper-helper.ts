@@ -88,7 +88,6 @@ function mapNestedPool(nestedPool: PrismaNestedPoolWithSingleLayerNesting, token
 
     return {
         ...nestedPool,
-        owner: nestedPool.swapFeeManager, // Keep for backwards compatibility
         liquidityManagement: (nestedPool.liquidityManagement as LiquidityManagement) || undefined,
         totalLiquidity: `${totalLiquidity}`,
         totalShares: `${totalShares}`,

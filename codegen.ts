@@ -61,9 +61,6 @@ const files = {
             enumsAsTypes: true,
             contextType: './resolver-context#ResolverContext',
             scalars: {
-                Date: 'Date',
-                UUID: 'string',
-                GqlBigNumber: 'string',
                 Bytes: 'string',
                 BigDecimal: 'string',
                 BigInt: 'string',
@@ -73,33 +70,10 @@ const files = {
     },
 };
 
-const mocks = {
-    ['./apps/api/gql/schema/__mocks__/types.ts']: {
-        schema: './apps/api/gql/schema/*.gql',
-        plugins: ['typescript'],
-        config: {
-            enumsAsTypes: false,
-            namingConvention: {
-                enumValues: 'keep', // 👈 preserve enum names exactly
-            },
-        },
-    },
-
-    ['./apps/api/gql/schema/__mocks__/graphql.ts']: {
-        schema: './apps/api/gql/schema/*.gql',
-        plugins: ['typescript-mock-data'],
-        config: {
-            enumValues: 'keep',
-            enumsAsValues: false,
-            typesFile: './types',
-        },
-    },
-};
-
 export default {
     overwrite: true,
     hooks: {
         afterAllFileWrite: ['prettier --write'],
     },
-    generates: { ...files, ...mocks },
+    generates: files,
 } as LoadCodegenConfigResult['config'];

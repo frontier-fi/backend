@@ -1,4 +1,3 @@
-import { TokenPriceItem } from '../token-types';
 import { prisma } from '../../../prisma/prisma-client';
 import { Chain, PrismaTokenCurrentPrice, PrismaTokenPrice } from '@prisma/client';
 import moment from 'moment-timezone';
@@ -67,54 +66,6 @@ export class TokenPriceService {
             where: { tokenAddress: { in: tokenAddresses }, timestamp: { gt: startTimestamp }, chain: chain },
             orderBy: { timestamp: 'asc' },
         });
-    }
-
-    public async getRelativeDataForRange(
-        tokenIn: string,
-        tokenOut: string,
-        range: GqlTokenChartDataRange,
-        chain: Chain,
-    ): Promise<TokenPriceItem[]> {
-        let data: Pick<PrismaTokenPrice, 'tokenAddress' | 'timestamp' | 'close'>[];
-        if (range === 'ALL') {
-            data = await prisma.$queryRaw<typeof data>`SELECT
-                "tokenAddress",
-                (FLOOR("timestamp" / 86400) * 86400)::INTEGER AS "timestamp",
-                AVG("close") AS "close"
-            FROM "PrismaTokenPrice"
-            WHERE "tokenAddress" = ANY(${[tokenIn, tokenOut]})
-                AND "chain" = ${chain}::"Chain"
-            GROUP BY "tokenAddress", FLOOR("timestamp" / 86400) * 86400
-            ORDER BY "timestamp" ASC`;
-        } else {
-            const startTimestamp = this.getStartTimestampFromRange(range);
-            data = await prisma.prismaTokenPrice.findMany({
-                where: {
-                    chain: chain,
-                    tokenAddress: { in: [tokenIn, tokenOut] },
-                    timestamp: { gt: startTimestamp },
-                },
-                orderBy: { timestamp: 'asc' },
-            });
-        }
-
-        const tokenInData = data.filter((item) => item.tokenAddress === tokenIn);
-        const tokenOutData = data.filter((item) => item.tokenAddress === tokenOut);
-        const items: TokenPriceItem[] = [];
-
-        for (const tokenInItem of tokenInData) {
-            const tokenOutItem = tokenOutData.find((tokenOutItem) => tokenOutItem.timestamp == tokenInItem.timestamp);
-
-            if (tokenOutItem) {
-                items.push({
-                    id: `${tokenIn}-${tokenOut}-${tokenInItem.timestamp}`,
-                    timestamp: tokenInItem.timestamp,
-                    price: tokenInItem.close / tokenOutItem.close,
-                });
-            }
-        }
-
-        return items;
     }
 
     private getStartTimestampFromRange(range: GqlTokenChartDataRange): number {

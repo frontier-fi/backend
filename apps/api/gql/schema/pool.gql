@@ -52,11 +52,7 @@ type GqlPoolMinimal {
     """
     chain: GqlChain!
     """
-    The vault version on which the pool is deployed, 2 or 3
-    """
-    vaultVersion: Int! @deprecated(reason: "use protocolVersion instead")
-    """
-    The protocol version on which the pool is deployed, 1, 2 or 3
+    The protocol version on which the pool is deployed
     """
     protocolVersion: Int!
     """
@@ -92,11 +88,7 @@ type GqlPoolMinimal {
     """
     decimals: Int!
     """
-    The wallet address of the owner of the pool. Pool owners can set certain properties like swapFees or AMP.
-    """
-    owner: Bytes @deprecated(reason: "Use swapFeeManager instead")
-    """
-    Account empowered to set static swap fees for a pool (when 0 on V2 swap fees are immutable, on V3 delegate to governance)
+    Account empowered to set static swap fees for a pool (or 0 to delegate to governance)
     """
     swapFeeManager: Bytes
     """
@@ -222,11 +214,7 @@ interface GqlPoolBase {
     """
     chain: GqlChain!
     """
-    The vault version on which the pool is deployed, 2 or 3
-    """
-    vaultVersion: Int! @deprecated(reason: "use protocolVersion instead")
-    """
-    The protocol version on which the pool is deployed, 1, 2 or 3
+    The protocol version on which the pool is deployed
     """
     protocolVersion: Int!
     """
@@ -250,11 +238,7 @@ interface GqlPoolBase {
     """
     decimals: Int!
     """
-    The wallet address of the owner of the pool. Pool owners can set certain properties like swapFees or AMP.
-    """
-    owner: Bytes @deprecated(reason: "Use swapFeeManager instead")
-    """
-    Account empowered to set static swap fees for a pool (when 0 on V2 swap fees are immutable, on V3 delegate to governance)
+    Account empowered to set static swap fees for a pool (or 0 to delegate to governance)
     """
     swapFeeManager: Bytes
     """
@@ -371,43 +355,18 @@ type GqlPoolDynamicData {
     lifetimeSwapFees: BigDecimal!
     holdersCount: BigInt!
     swapsCount: BigInt!
-
-    sharePriceAth: BigDecimal! @deprecated
-    sharePriceAthTimestamp: Int! @deprecated
-    sharePriceAtl: BigDecimal! @deprecated
-    sharePriceAtlTimestamp: Int! @deprecated
-
-    totalLiquidityAth: BigDecimal! @deprecated
-    totalLiquidityAthTimestamp: Int! @deprecated
-    totalLiquidityAtl: BigDecimal! @deprecated
-    totalLiquidityAtlTimestamp: Int! @deprecated
-
-    volume24hAth: BigDecimal! @deprecated
-    volume24hAthTimestamp: Int! @deprecated
-    volume24hAtl: BigDecimal! @deprecated
-    volume24hAtlTimestamp: Int! @deprecated
-
-    fees24hAth: BigDecimal! @deprecated
-    fees24hAthTimestamp: Int! @deprecated
-    fees24hAtl: BigDecimal! @deprecated
-    fees24hAtlTimestamp: Int! @deprecated
 }
 
 type GqlPoolWeighted implements GqlPoolBase {
     id: ID!
     chain: GqlChain!
-    vaultVersion: Int! @deprecated(reason: "use protocolVersion instead")
     protocolVersion: Int!
     name: String!
     symbol: String!
     address: Bytes!
     decimals: Int!
     """
-    The wallet address of the owner of the pool. Pool owners can set certain properties like swapFees or AMP.
-    """
-    owner: Bytes @deprecated(reason: "Use swapFeeManager instead")
-    """
-    Account empowered to set static swap fees for a pool (when 0 on V2 swap fees are immutable, on V3 delegate to governance)
+    Account empowered to set static swap fees for a pool (or 0 to delegate to governance)
     """
     swapFeeManager: Bytes
     """
@@ -438,7 +397,6 @@ type GqlPoolWeighted implements GqlPoolBase {
 type GqlPoolGyro implements GqlPoolBase {
     id: ID!
     chain: GqlChain!
-    vaultVersion: Int! @deprecated(reason: "use protocolVersion instead")
     protocolVersion: Int!
     name: String!
     type: GqlPoolType!
@@ -446,11 +404,7 @@ type GqlPoolGyro implements GqlPoolBase {
     address: Bytes!
     decimals: Int!
     """
-    The wallet address of the owner of the pool. Pool owners can set certain properties like swapFees or AMP.
-    """
-    owner: Bytes @deprecated(reason: "Use swapFeeManager instead")
-    """
-    Account empowered to set static swap fees for a pool (when 0 on V2 swap fees are immutable, on V3 delegate to governance)
+    Account empowered to set static swap fees for a pool (or 0 to delegate to governance)
     """
     swapFeeManager: Bytes
     """
@@ -496,18 +450,13 @@ type GqlPoolGyro implements GqlPoolBase {
 type GqlPoolStable implements GqlPoolBase {
     id: ID!
     chain: GqlChain!
-    vaultVersion: Int! @deprecated(reason: "use protocolVersion instead")
     protocolVersion: Int!
     name: String!
     symbol: String!
     address: Bytes!
     decimals: Int!
     """
-    The wallet address of the owner of the pool. Pool owners can set certain properties like swapFees or AMP.
-    """
-    owner: Bytes @deprecated(reason: "Use swapFeeManager instead")
-    """
-    Account empowered to set static swap fees for a pool (when 0 on V2 swap fees are immutable, on V3 delegate to governance)
+    Account empowered to set static swap fees for a pool (or 0 to delegate to governance)
     """
     swapFeeManager: Bytes
     """
@@ -698,11 +647,7 @@ type GqlNestedPool {
     """
     version: Int!
     """
-    The wallet address of the owner of the pool. Pool owners can set certain properties like swapFees or AMP.
-    """
-    owner: Bytes @deprecated(reason: "Use swapFeeManager instead")
-    """
-    Account empowered to set static swap fees for a pool (when 0 on V2 swap fees are immutable, on V3 delegate to governance)
+    Account empowered to set static swap fees for a pool (or 0 to delegate to governance)
     """
     swapFeeManager: Bytes
     """
@@ -808,8 +753,6 @@ input GqlPoolFilter {
     poolTypeNotIn: [GqlPoolType!]
     idIn: [String!]
     idNotIn: [String!]
-    filterIn: [String!] @deprecated(reason: "unused")
-    filterNotIn: [String!] @deprecated(reason: "unused")
     chainIn: [GqlChain!]
     chainNotIn: [GqlChain!]
     createTime: GqlPoolTimePeriod
@@ -926,11 +869,7 @@ type GqlPoolSnapshot {
     fees24h: String!
     surplus24h: String!
     totalShares: String!
-    totalSwapVolume: String! @deprecated
-    totalSwapFee: String! @deprecated
-    totalSurplus: String! @deprecated
     swapsCount: String!
-    holdersCount: String! @deprecated
     sharePrice: String!
     amounts: [String!]!
 }
