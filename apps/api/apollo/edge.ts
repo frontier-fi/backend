@@ -56,6 +56,7 @@ export const CACHE_RULES: readonly CacheRule[] = [
         description: 'Mostly static',
         queries: [
             'tokenGetTokens',
+            'tokenGetRateProviders',
             'poolGetFeaturedPools',
             'poolGetSnapshots',
             'tokenGetHistoricalPrices',
