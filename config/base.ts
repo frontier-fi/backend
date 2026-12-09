@@ -31,7 +31,7 @@ export default <NetworkData>{
     },
     rpcUrl: env.DRPC_API_KEY ? `https://lb.drpc.live/base/${env.DRPC_API_KEY}` : 'https://base.gateway.tenderly.co',
     rpcMaxBlockRange: 10000,
-    acceptableSGLag: 30, // ~1min
+    acceptableSGLag: 300, // ~1min
     // Active addresses from frontier-fi/deployments addresses/_lookup.json. Mock contracts are omitted.
     contracts: {
         Authorizer: '0xEdFdDa22252399BDDAeE8d6D8e93c32cA3c31eeE',

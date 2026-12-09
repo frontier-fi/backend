@@ -9,7 +9,7 @@ import { logger } from '../../../common/logger';
 const balanceSyncSources = new Map<Chain, 'subgraph' | 'rpc'>();
 
 /**
- * BPT balance sync prefers the subgraph and falls back to RPC while it lags > 60 blocks.
+ * BPT balance sync prefers the subgraph and falls back to RPC while it lags beyond acceptableSGLag.
  * Logs only on transitions per chain so persistent lag does not spam every 20s run.
  */
 export function logBalanceSyncSourceChange(chain: Chain, source: 'subgraph' | 'rpc', err?: unknown): void {
