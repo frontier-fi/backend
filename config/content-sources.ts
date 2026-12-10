@@ -2,7 +2,8 @@ const github = (repo: string, file: string) => `https://raw.githubusercontent.co
 
 /** Content synced from GitHub, all from frontier-fi forks. */
 export const contentSources = {
-    tokenList: github('frontier-fi/tokenlists', 'generated/balancer.tokenlist.json'),
+    tokenOverrides: github('frontier-fi/metadata', 'tokens/overrides.json'),
+    tokenImagesBaseUrl: github('frontier-fi/metadata', 'tokens/images'),
     rateProviderReviews: github('frontier-fi/code-review', 'rate-providers/registry.json'),
     erc4626Reviews: github('frontier-fi/code-review', 'erc4626/registry.json'),
     featuredPools: github('frontier-fi/metadata', 'pools/featured.json'),

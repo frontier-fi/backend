@@ -1,138 +1,324 @@
 import { prisma } from '../../../prisma/prisma-client';
 import { chainIdToChain, chainToChainId as chainToIdMap } from '../../../config/chain-id-to-chain';
-import { Chain, PrismaTokenTypeOption } from '@prisma/client';
+import { Chain, Prisma, PrismaTokenTypeOption } from '@prisma/client';
 import { contentSources } from '../../../config/content-sources';
 import { syncErc4626Tokens } from '../../actions/token/sync-erc4626-tokens';
+import { fetchErc20Headers } from '../../sources/contracts';
 import { getViemClient } from '../../sources/viem-client';
+import { logger } from '../../common/logger';
 import config from '../../../config';
 
-interface WhitelistedTokenList {
-    name: string;
-    timestamp: string;
-    tokens: WhitelistedToken[];
+const ERC20_HEADERS_CHUNK_SIZE = 50;
+const LEGACY_TOKENLIST_LOGO_PREFIX = 'https://raw.githubusercontent.com/frontier-fi/tokenlists/';
+
+export interface TokenOverride {
+    name?: string;
+    symbol?: string;
+    logo?: string;
+    coingeckoId?: string | null;
 }
 
-interface WhitelistedToken {
-    chainId: number;
-    address: string;
-    name: string;
-    symbol: string;
-    decimals: number;
-    logoURI: string;
-    extensions?: {
-        coingeckoId?: string | null;
+export type TokenOverridesByChain = {
+    [chainId: string]: {
+        [address: string]: TokenOverride;
     };
+};
+
+interface NormalizedTokenOverride {
+    chain: Chain;
+    address: string;
+    override: TokenOverride;
+}
+
+function sanitizeString(value: string): string {
+    return value.replace(/[\x00]/g, '').trim();
+}
+
+function resolveOnchainField(value: string | undefined): string | undefined {
+    if (!value || value === 'undefined') {
+        return undefined;
+    }
+    const cleaned = sanitizeString(value);
+    return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function resolveTokenLogoUri(logo: string | undefined): string | undefined {
+    if (!logo) {
+        return undefined;
+    }
+    if (/^https?:\/\//i.test(logo)) {
+        return logo;
+    }
+    return `${contentSources.tokenImagesBaseUrl}/${logo}`;
+}
+
+function getCoingeckoFields(
+    override: TokenOverride,
+    chain: Chain,
+    address: string,
+    isCreate: boolean,
+): { coingeckoTokenId?: string | null; excludedFromCoingecko?: boolean } {
+    const hasCoingeckoId = Object.hasOwn(override, 'coingeckoId');
+    if (hasCoingeckoId && override.coingeckoId === null) {
+        return {
+            coingeckoTokenId: null,
+            excludedFromCoingecko: true,
+        };
+    }
+    if (typeof override.coingeckoId === 'string' && override.coingeckoId.length > 0) {
+        return {
+            coingeckoTokenId: override.coingeckoId,
+            excludedFromCoingecko: false,
+        };
+    }
+    if (isCreate && address === config[chain]?.weth.address.toLowerCase()) {
+        const nativeAssetId = config[chain]?.coingecko.nativeAssetId;
+        if (nativeAssetId) {
+            return { coingeckoTokenId: nativeAssetId };
+        }
+    }
+    return {};
 }
 
 export async function syncTokenContentData(chains: Chain[], filterAddresses?: string[]): Promise<void> {
-    const response = await fetch(contentSources.tokenList);
+    const response = await fetch(contentSources.tokenOverrides);
     if (!response.ok) {
-        throw new Error(`Failed to fetch token list: ${response.statusText}`);
+        throw new Error(`Failed to fetch token overrides: ${response.status} ${response.statusText}`);
     }
-    const { tokens } = (await response.json()) as WhitelistedTokenList;
+    const overridesByChain = (await response.json()) as TokenOverridesByChain;
 
-    // Validate results
-    const requiredKeys = ['chainId', 'address', 'name', 'symbol', 'decimals'];
-    const chainIds = chains.map((chain) => Number(chainToIdMap[chain]));
     const allowedAddressSet = filterAddresses ? new Set(filterAddresses.map((addr) => addr.toLowerCase())) : null;
-    const upsertTokens = tokens
-        .filter(
-            (token) =>
-                requiredKeys.every((key) => token?.[key as keyof WhitelistedToken] != null) &&
-                chainIds.includes(token.chainId) &&
-                (!allowedAddressSet || allowedAddressSet.has(token.address.toLowerCase())),
-        )
-        .map((token) => {
-            const chain = chainIdToChain[token.chainId];
-            const address = token.address.toLowerCase();
-            const isConfiguredWeth = address === config[chain]?.weth.address.toLowerCase();
-            const hasExplicitNullCoingeckoId =
-                token.extensions !== undefined &&
-                Object.hasOwn(token.extensions, 'coingeckoId') &&
-                token.extensions.coingeckoId === null;
-            const coingeckoTokenId = hasExplicitNullCoingeckoId
-                ? null
-                : (token.extensions?.coingeckoId ??
-                  (isConfiguredWeth ? config[chain]?.coingecko.nativeAssetId : undefined));
-            const excludedFromCoingecko = hasExplicitNullCoingeckoId
-                ? true
-                : typeof token.extensions?.coingeckoId === 'string'
-                  ? false
-                  : undefined;
+    const allEntriesByChain = new Map<Chain, NormalizedTokenOverride[]>();
+    const scopedEntries: NormalizedTokenOverride[] = [];
 
-            return {
-                address,
-                chain,
-                name: token.name.replace(/[\x00]/g, ''),
-                symbol: token.symbol.replace(/[\x00]/g, ''),
-                decimals: token.decimals,
-                logoURI: token.logoURI,
-                coingeckoTokenId,
-                ...(excludedFromCoingecko !== undefined ? { excludedFromCoingecko } : {}),
-                types: {
-                    connectOrCreate: {
-                        where: {
-                            tokenAddress_type_chain: {
-                                tokenAddress: address,
-                                type: PrismaTokenTypeOption.WHITE_LISTED,
-                                chain,
-                            },
-                        },
-                        create: {
-                            id: `${address}-white-listed`,
-                            type: PrismaTokenTypeOption.WHITE_LISTED,
-                        },
-                    },
-                },
-            };
-        });
+    for (const chain of chains) {
+        const chainId = chainToIdMap[chain];
+        const rawChainOverrides = chainId ? overridesByChain[chainId] : undefined;
+        const deduped = new Map<string, TokenOverride>();
+
+        if (rawChainOverrides && typeof rawChainOverrides === 'object') {
+            for (const [rawAddress, override] of Object.entries(rawChainOverrides)) {
+                if (!override || typeof override !== 'object') {
+                    continue;
+                }
+                deduped.set(rawAddress.toLowerCase(), override);
+            }
+        }
+
+        const chainEntries: NormalizedTokenOverride[] = Array.from(deduped.entries()).map(([address, override]) => ({
+            chain,
+            address,
+            override,
+        }));
+        allEntriesByChain.set(chain, chainEntries);
+
+        for (const entry of chainEntries) {
+            if (!allowedAddressSet || allowedAddressSet.has(entry.address)) {
+                scopedEntries.push(entry);
+            }
+        }
+    }
 
     const existingTokens =
-        !allowedAddressSet && chains.length > 0
+        scopedEntries.length > 0
             ? await prisma.prismaToken.findMany({
-                  where: { chain: { in: chains } },
+                  where: {
+                      OR: scopedEntries.map(({ chain, address }) => ({ chain, address })),
+                  },
                   select: { address: true, chain: true },
               })
             : [];
     const existingTokenKeys = new Set(existingTokens.map((token) => `${token.address}-${token.chain}`));
 
-    // Sort deterministically by (chain, address) so concurrent transactions acquire row locks in the same order
-    upsertTokens.sort((a, b) => a.chain.localeCompare(b.chain) || a.address.localeCompare(b.address));
+    const existingEntries: NormalizedTokenOverride[] = [];
+    const missingEntriesByChain = new Map<Chain, NormalizedTokenOverride[]>();
 
-    const upserts = upsertTokens.map((token) =>
-        prisma.prismaToken.upsert({
-            where: {
-                address_chain: { address: token.address, chain: token.chain },
-            },
-            create: token,
-            update: token,
-        }),
-    );
-
-    if (upserts.length > 0) {
-        await prisma.$transaction(upserts);
-    }
-
-    if (!allowedAddressSet) {
-        const newTokens = upsertTokens.filter((token) => !existingTokenKeys.has(`${token.address}-${token.chain}`));
-        for (const chain of chains) {
-            const newTokensForChain = newTokens
-                .filter((token) => token.chain === chain)
-                .map(({ address, decimals, name, symbol, chain }) => ({
-                    address,
-                    decimals,
-                    name,
-                    symbol,
-                    chain,
-                }));
-
-            if (newTokensForChain.length > 0) {
-                await syncErc4626Tokens(getViemClient(chain), chain, newTokensForChain);
-            }
+    for (const entry of scopedEntries) {
+        if (existingTokenKeys.has(`${entry.address}-${entry.chain}`)) {
+            existingEntries.push(entry);
+        } else {
+            const list = missingEntriesByChain.get(entry.chain) ?? [];
+            list.push(entry);
+            missingEntriesByChain.set(entry.chain, list);
         }
     }
 
+    type WriteOp = {
+        chain: Chain;
+        address: string;
+        operation: Prisma.PrismaPromise<unknown>;
+    };
+
+    const writeOps: WriteOp[] = [];
+    const newlyCreatedByChain = new Map<
+        Chain,
+        { address: string; decimals: number; name: string; symbol: string; chain: Chain }[]
+    >();
+
+    for (const { chain, address, override } of existingEntries) {
+        const logoURI = resolveTokenLogoUri(override.logo);
+        const cgFields = getCoingeckoFields(override, chain, address, false);
+        const updateData: Prisma.PrismaTokenUpdateInput = {
+            ...(override.name !== undefined ? { name: sanitizeString(override.name) } : {}),
+            ...(override.symbol !== undefined ? { symbol: sanitizeString(override.symbol) } : {}),
+            ...(logoURI !== undefined ? { logoURI } : {}),
+            ...cgFields,
+        };
+
+        if (Object.keys(updateData).length > 0) {
+            writeOps.push({
+                chain,
+                address,
+                operation: prisma.prismaToken.update({
+                    where: { address_chain: { address, chain } },
+                    data: updateData,
+                }),
+            });
+        }
+    }
+
+    for (const [chain, missingEntries] of missingEntriesByChain.entries()) {
+        const viemClient = getViemClient(chain);
+        const headers: Record<string, { name: string; symbol: string; decimals: number }> = {};
+
+        try {
+            for (let i = 0; i < missingEntries.length; i += ERC20_HEADERS_CHUNK_SIZE) {
+                const chunk = missingEntries
+                    .slice(i, i + ERC20_HEADERS_CHUNK_SIZE)
+                    .map((entry) => entry.address as `0x${string}`);
+                Object.assign(headers, await fetchErc20Headers(chunk, viemClient));
+            }
+        } catch (error) {
+            logger.error('Failed to fetch on-chain ERC20 headers for missing override tokens', {
+                chain,
+                count: missingEntries.length,
+                err: error,
+            });
+            continue;
+        }
+
+        const createdForChain: { address: string; decimals: number; name: string; symbol: string; chain: Chain }[] = [];
+
+        for (const { address, override } of missingEntries) {
+            const header = headers[address];
+            const decimals = header?.decimals;
+            const name =
+                override.name !== undefined ? sanitizeString(override.name) : resolveOnchainField(header?.name);
+            const symbol =
+                override.symbol !== undefined ? sanitizeString(override.symbol) : resolveOnchainField(header?.symbol);
+
+            if (!Number.isInteger(decimals) || decimals < 0 || !name || !symbol) {
+                logger.warn('Skipping token override pre-creation due to invalid on-chain ERC20 metadata', {
+                    chain,
+                    address,
+                    decimals,
+                    hasName: Boolean(name),
+                    hasSymbol: Boolean(symbol),
+                });
+                continue;
+            }
+
+            const logoURI = resolveTokenLogoUri(override.logo);
+            const cgFields = getCoingeckoFields(override, chain, address, true);
+            const createData = {
+                address,
+                chain,
+                name,
+                symbol,
+                decimals,
+                ...(logoURI !== undefined ? { logoURI } : {}),
+                ...cgFields,
+            };
+
+            writeOps.push({
+                chain,
+                address,
+                operation: prisma.prismaToken.upsert({
+                    where: { address_chain: { address, chain } },
+                    create: createData,
+                    update: {
+                        ...(override.name !== undefined ? { name } : {}),
+                        ...(override.symbol !== undefined ? { symbol } : {}),
+                        ...(logoURI !== undefined ? { logoURI } : {}),
+                        ...cgFields,
+                    },
+                }),
+            });
+
+            createdForChain.push({ address, decimals, name, symbol, chain });
+        }
+
+        if (createdForChain.length > 0) {
+            newlyCreatedByChain.set(chain, createdForChain);
+        }
+    }
+
+    // Sort deterministically by (chain, address) so concurrent transactions acquire row locks in the same order
+    writeOps.sort((a, b) => a.chain.localeCompare(b.chain) || a.address.localeCompare(b.address));
+
+    if (writeOps.length > 0) {
+        await prisma.$transaction(writeOps.map((op) => op.operation));
+    }
+
+    for (const [chain, createdTokens] of newlyCreatedByChain.entries()) {
+        await syncErc4626Tokens(getViemClient(chain), chain, createdTokens);
+    }
+
+    if (!allowedAddressSet && chains.length > 0) {
+        await reconcileChainTokenOverrides(chains, allEntriesByChain);
+    }
+
     await syncBlockedTokens();
+}
+
+/**
+ * Reconciles declarative override state on full sync:
+ * - Clears stale CoinGecko IDs from ERC4626 tokens unless explicitly overridden with a string coingeckoId
+ * - Resets excludedFromCoingecko for tokens no longer explicitly excluded via `coingeckoId: null`
+ * - Clears legacy frontier-fi/tokenlists logo URIs so CoinGecko-backed tokens can backfill cleanly
+ */
+async function reconcileChainTokenOverrides(
+    chains: Chain[],
+    entriesByChain: Map<Chain, NormalizedTokenOverride[]>,
+): Promise<void> {
+    for (const chain of chains) {
+        const entries = entriesByChain.get(chain) ?? [];
+        const explicitStringCoingeckoIds = entries
+            .filter(({ override }) => typeof override.coingeckoId === 'string' && override.coingeckoId.length > 0)
+            .map(({ address }) => address);
+        const explicitNullCoingeckoIds = entries
+            .filter(({ override }) => Object.hasOwn(override, 'coingeckoId') && override.coingeckoId === null)
+            .map(({ address }) => address);
+
+        await prisma.$transaction([
+            prisma.prismaToken.updateMany({
+                where: {
+                    chain,
+                    coingeckoTokenId: { not: null },
+                    types: { some: { type: PrismaTokenTypeOption.ERC4626 } },
+                    ...(explicitStringCoingeckoIds.length > 0
+                        ? { address: { notIn: explicitStringCoingeckoIds } }
+                        : {}),
+                },
+                data: { coingeckoTokenId: null },
+            }),
+            prisma.prismaToken.updateMany({
+                where: {
+                    chain,
+                    excludedFromCoingecko: true,
+                    ...(explicitNullCoingeckoIds.length > 0 ? { address: { notIn: explicitNullCoingeckoIds } } : {}),
+                },
+                data: { excludedFromCoingecko: false },
+            }),
+            prisma.prismaToken.updateMany({
+                where: {
+                    chain,
+                    logoURI: { startsWith: LEGACY_TOKENLIST_LOGO_PREFIX },
+                },
+                data: { logoURI: null },
+            }),
+        ]);
+    }
 }
 
 type TokenBlocklist = {

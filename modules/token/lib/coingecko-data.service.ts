@@ -208,7 +208,7 @@ export class CoingeckoDataService {
                 ...(normalizedFilterAddresses ? { address: { in: normalizedFilterAddresses } } : {}),
                 coingeckoTokenId: null,
                 excludedFromCoingecko: false,
-                types: { none: { type: 'BPT' } },
+                types: { none: { type: { in: ['BPT', 'ERC4626'] } } },
             },
             select: {
                 address: true,
