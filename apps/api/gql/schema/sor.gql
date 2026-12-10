@@ -1,6 +1,6 @@
 extend type Query {
     """
-    Get swap quote from the SOR v2
+    Get swap quote from the SOR
     """
     sorGetSwapPaths(
         """
@@ -24,11 +24,7 @@ extend type Query {
         """
         swapAmount: AmountHumanReadable! #expected in human readable form
         """
-        Whether to run queryBatchSwap to update the return amount with most up-to-date on-chain values, default: false
-        """
-        queryBatchSwap: Boolean @deprecated(reason: "Use Balancer SDK to query on-chain amounts from SOR response")
-        """
-        Which protocol version to use (currently 2 and 3). If none provided, will chose the better return from any version
+        Which protocol version to use (currently 3).
         """
         useProtocolVersion: Int
         """
@@ -39,11 +35,6 @@ extend type Query {
         Use specified poolIds only
         """
         poolIds: [String!]
-        """
-        Input data to create and return transaction data. If this config is given, call data is added to the response.
-        """
-        callDataInput: GqlSwapCallDataInput
-            @deprecated(reason: "Use Balancer SDK to build swap callData from SOR response")
     ): GqlSorGetSwapPaths!
 }
 
@@ -51,11 +42,6 @@ extend type Query {
 The swap paths for a swap
 """
 type GqlSorGetSwapPaths {
-    """
-    The version of the vault these paths are from
-    """
-    vaultVersion: Int! @deprecated(reason: "Use protocolVersion instead")
-
     """
     The version of the protocol these paths are from
     """
@@ -75,7 +61,7 @@ type GqlSorGetSwapPaths {
     """
     Swaps as needed for the vault swap input to execute the swap
     """
-    swaps: [GqlSorSwap!]! #used by cowswap
+    swaps: [GqlSorSwap!]! @deprecated(reason: "Use paths instead")
     """
     All token addresses (or assets) as needed for the vault swap input to execute the swap
     """
@@ -124,21 +110,12 @@ type GqlSorGetSwapPaths {
     Price impact of the path
     """
     priceImpact: GqlPriceImpact!
-    """
-    Transaction data that can be posted to an RPC to execute the swap.
-    """
-    callData: GqlSorCallData @deprecated(reason: "Use Balancer SDK to build swap callData from SOR response")
 }
 
 """
-A path of a swap. A swap can have multiple paths. Used as input to execute the swap via b-sdk
+A path of a swap. A swap can have multiple paths. Used as input to execute the swap via SDK
 """
 type GqlSorPath {
-    """
-    Vault version of this path.
-    """
-    vaultVersion: Int! @deprecated(reason: "Use protocolVersion instead")
-
     """
     The version of the protocol these paths are from
     """
@@ -187,51 +164,6 @@ type Token {
 enum GqlSorSwapType {
     EXACT_IN
     EXACT_OUT
-}
-
-type GqlSorCallData {
-    """
-    The call data that needs to be sent to the RPC
-    """
-    callData: String!
-    """
-    The target contract to send the call data to
-    """
-    to: String!
-    """
-    Value in ETH that needs to be sent for native swaps
-    """
-    value: BigDecimal!
-    """
-    Minimum amount received for exact in orders
-    """
-    minAmountOutRaw: String
-    """
-    Maximum amount to be sent for exact out orders
-    """
-    maxAmountInRaw: String
-}
-
-"""
-Inputs for the call data to create the swap transaction. If this input is given, call data is added to the response.
-"""
-input GqlSwapCallDataInput {
-    """
-    The max slippage in percent 0.01 -> 0.01%
-    """
-    slippagePercentage: String!
-    """
-    How long the swap should be valid, provide a timestamp. "999999999999999999" for infinite. Default: infinite
-    """
-    deadline: Int
-    """
-    Who sends the input amount.
-    """
-    sender: String!
-    """
-    Who receives the output amount.
-    """
-    receiver: String!
 }
 
 """
@@ -314,8 +246,4 @@ type GqlSorSwapRouteHop {
     The pool id of this hop.
     """
     poolId: String!
-    """
-    The pool entity of this hop.
-    """
-    pool: GqlPoolMinimal! @deprecated
 }

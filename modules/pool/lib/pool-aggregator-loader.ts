@@ -12,7 +12,7 @@ import { EclpData, resolveStableAmp, StableData } from '../subgraph-pool';
 import { mapHookToGqlHook } from '../../sources/transformers';
 import { chainToChainId } from '../../../config/chain-id-to-chain';
 import { zeroAddress } from 'viem';
-import { validateNonNegativeFloat, validatePagination, validateTimestampRange } from '../../common/query-validation';
+import { validateNonNegativeFloat, validatePagination } from '../../common/query-validation';
 
 const aggregatorPrismaValidator = Prisma.validator<Prisma.PrismaPoolDefaultArgs>()({
     include: {
@@ -32,18 +32,6 @@ const aggregatorPrismaValidator = Prisma.validator<Prisma.PrismaPoolDefaultArgs>
 
 type AggregatorPrismaSchema = Prisma.PrismaPoolGetPayload<typeof aggregatorPrismaValidator>;
 
-const aggregatorPrismaPoolTokenValidator = Prisma.validator<Prisma.PrismaPoolTokenDefaultArgs>()({
-    include: {
-        token: {
-            include: {
-                types: true,
-            },
-        },
-    },
-});
-
-type AggregatorPrismaPoolTokenSchema = Prisma.PrismaPoolTokenGetPayload<typeof aggregatorPrismaPoolTokenValidator>;
-
 const tokenWithTypes = Prisma.validator<Prisma.PrismaTokenDefaultArgs>()({
     include: {
         types: true,
@@ -56,7 +44,6 @@ export class PoolAggregatorLoader {
     public async aggregatorPools(args: QueryAggregatorPoolsArgs): Promise<GqlPoolAggregator[]> {
         const { first, skip } = validatePagination(args);
         const minTvl = validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
-        validateTimestampRange(args.where?.createTime, 'createTime');
 
         const baseQuery: Prisma.PrismaPoolFindManyArgs = {
             take: first,
@@ -192,54 +179,6 @@ export class PoolAggregatorLoader {
                     })),
                 })),
             );
-        // const [dbPools, dbPoolTokens, dbDynamicData] = await Promise.all([
-        //     prisma.prismaPool.findMany({
-        //         where: poolsWhere,
-        //     }),
-        //     prisma.prismaPoolToken
-        //         .findMany({
-        //             where: {
-        //                 chain: poolsWhere.chain,
-        //             },
-        //         })
-        //         .then((records) =>
-        //             records.map((token) => ({ ...token, token: tokensMap[`${token.chain}-${token.address}`] })),
-        //         )
-        //         .then((records) =>
-        //             records.reduce(
-        //                 (acc, token) => {
-        //                     const key = `${token.poolId}-${token.chain}`;
-        //                     if (!acc[key]) {
-        //                         acc[key] = [];
-        //                     }
-        //                     acc[key].push(token);
-        //                     return acc;
-        //                 },
-        //                 {} as Record<string, AggregatorPrismaPoolTokenSchema[]>,
-        //             ),
-        //         ),
-        //     prisma.prismaPoolDynamicData
-        //         .findMany({
-        //             where: dynamicDataWhere,
-        //         })
-        //         .then((records) => Object.fromEntries(records.map((pool) => [`${pool.id}-${pool.chain}`, pool]))),
-        // ]);
-
-        // // Merge pools with dynamic data, only including pools that have matching dynamic data
-        // const pools = dbPools
-        //     .map((pool) => {
-        //         const dynamicData = dbDynamicData[`${pool.id}-${pool.chain}`];
-        //         const tokens = dbPoolTokens[`${pool.id}-${pool.chain}`];
-        //         if (!dynamicData) {
-        //             return null;
-        //         }
-        //         return {
-        //             ...pool,
-        //             dynamicData,
-        //             tokens,
-        //         };
-        //     })
-        //     .filter((pool): pool is NonNullable<typeof pool> => pool !== null);
 
         // Get review data
         const erc4626ReviewDataMap = Object.fromEntries(
@@ -275,13 +214,12 @@ export class PoolAggregatorLoader {
                 continue;
             }
 
-            // filter out V3 pools whose pool address or any pool token is tagged BLOCKED_V3 (matches SOR)
+            // filter out pools whose pool address or any pool token is tagged BLOCKED_V3 (matches SOR)
             if (
-                mappedPool.protocolVersion === 3 &&
-                (typesMap[`${mappedPool.chain}-${mappedPool.address.toLowerCase()}`]?.some(
+                typesMap[`${mappedPool.chain}-${mappedPool.address.toLowerCase()}`]?.some(
                     (t) => t.type === 'BLOCKED_V3',
                 ) ||
-                    mappedPool.poolTokens.some((token) => !token.isAllowed))
+                mappedPool.poolTokens.some((token) => !token.isAllowed)
             ) {
                 continue;
             }
@@ -308,20 +246,6 @@ export class PoolAggregatorLoader {
             swapFee: pool.dynamicData!.swapFee,
             dynamicData: {
                 ...pool.dynamicData,
-                apr: {
-                    apr: {
-                        total: '0',
-                    },
-                    thirdPartyApr: {
-                        total: '0',
-                    },
-                    nativeRewardApr: {
-                        total: '0',
-                    },
-                    swapApr: '0',
-                    hasRewardApr: false,
-                    items: [],
-                },
                 poolId: pool.dynamicData!.poolId,
                 aggregateSwapFee: pool.dynamicData!.aggregateSwapFee,
                 aggregateYieldFee: pool.dynamicData!.aggregateYieldFee,
@@ -348,25 +272,9 @@ export class PoolAggregatorLoader {
                 yieldCapture48h: '0',
                 protocolYieldCapture24h: '0',
                 protocolYieldCapture48h: '0',
-                volume24hAth: '0',
-                volume24hAthTimestamp: 0,
-                volume24hAtl: '0',
-                volume24hAtlTimestamp: 0,
                 fees24h: '0',
                 fees48h: '0',
                 holdersCount: '0',
-                fees24hAth: '0',
-                fees24hAthTimestamp: 0,
-                fees24hAtl: '0',
-                fees24hAtlTimestamp: 0,
-                sharePriceAth: '0',
-                sharePriceAthTimestamp: 0,
-                sharePriceAtl: '0',
-                sharePriceAtlTimestamp: 0,
-                totalLiquidityAth: '0',
-                totalLiquidityAthTimestamp: 0,
-                totalLiquidityAtl: '0',
-                totalLiquidityAtlTimestamp: 0,
             },
             poolTokens: pool.tokens.map((token) => {
                 const underlying = token.token.underlyingTokenAddress

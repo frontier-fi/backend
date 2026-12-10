@@ -2,17 +2,6 @@ extend type Query {
     """
     Returns all pools for a given filter, specific for aggregators
     """
-    poolGetAggregatorPools(
-        first: Int
-        skip: Int
-        orderBy: GqlPoolOrderBy
-        orderDirection: GqlPoolOrderDirection
-        where: GqlPoolFilter
-    ): [GqlPoolAggregator!]! @deprecated(reason: "Use aggregatorPools instead")
-
-    """
-    Returns all pools for a given filter, specific for aggregators
-    """
     aggregatorPools(
         first: Int
         skip: Int
@@ -24,14 +13,9 @@ extend type Query {
 
 input GqlAggregatorPoolFilter {
     tokensIn: [String!]
-    tokensNotIn: [String!] @deprecated
     poolTypeIn: [GqlPoolType!]
-    poolTypeNotIn: [GqlPoolType!] @deprecated
     idIn: [String!]
-    idNotIn: [String!] @deprecated
     chainIn: [GqlChain!]
-    chainNotIn: [GqlChain!] @deprecated
-    createTime: GqlPoolTimePeriod @deprecated
     protocolVersionIn: [Int!]
     includeHooks: [GqlHookType!]
     minTvl: Float
@@ -47,7 +31,7 @@ type GqlPoolAggregator {
     """
     chain: GqlChain!
     """
-    The protocol version on which the pool is deployed, 1, 2 or 3
+    The protocol version on which the pool is deployed
     """
     protocolVersion: Int!
     """
@@ -71,11 +55,7 @@ type GqlPoolAggregator {
     """
     decimals: Int!
     """
-    The wallet address of the owner of the pool. Pool owners can set certain properties like swapFees or AMP.
-    """
-    owner: Bytes @deprecated(reason: "Use swapFeeManager instead")
-    """
-    Account empowered to set static swap fees for a pool (when 0 on V2 swap fees are immutable, on V3 delegate to governance)
+    Account empowered to set static swap fees for a pool (or 0 to delegate to governance)
     """
     swapFeeManager: Bytes
     """
@@ -107,25 +87,13 @@ type GqlPoolAggregator {
     """
     dynamicData: GqlPoolDynamicData!
     """
-    Data specific to gyro/fx pools
+    Data specific to gyro pools
     """
     alpha: String
     """
-    Data specific to gyro/fx pools
+    Data specific to gyro pools
     """
     beta: String
-    """
-    Data specific to gyro pools
-    """
-    sqrtAlpha: String
-    """
-    Data specific to gyro pools
-    """
-    sqrtBeta: String
-    """
-    Data specific to gyro pools
-    """
-    root3Alpha: String
     """
     Data specific to gyro pools
     """
@@ -135,7 +103,7 @@ type GqlPoolAggregator {
     """
     s: String
     """
-    Data specific to gyro/fx pools
+    Data specific to gyro pools
     """
     lambda: String
     """
@@ -174,14 +142,6 @@ type GqlPoolAggregator {
     Data specific to gyro pools
     """
     dSq: String
-    """
-    Data specific to fx pools
-    """
-    delta: String
-    """
-    Data specific to fx pools
-    """
-    epsilon: String
     """
     Data specific to stable pools
     """

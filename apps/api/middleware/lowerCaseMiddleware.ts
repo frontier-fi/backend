@@ -8,8 +8,6 @@ import { MAX_TOKENS } from '../apollo/armor';
 const LOWER_REGEX =
     /(^id$|^idin$|^idnotin$|poolid|address|tokensin|tokensnotin|tokeninin|tokenoutin|tokenin|tokenout)/i;
 const ADDRESS_REGEX = /(address|tokensin|tokensnotin|tokeninin|tokenoutin|tokenin|tokenout)/i;
-
-const UPPER_REGEX = /categories/;
 const EVM_ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 
 export const MAX_VARIABLES_DEPTH = 16;
@@ -32,16 +30,10 @@ function normalizeQueryValue(value: string, fieldName?: string): string {
 
 function normalizeVariableValue(value: unknown, fieldName: string): unknown {
     if (typeof value === 'string') {
-        return UPPER_REGEX.test(fieldName) ? value.toUpperCase() : normalizeQueryValue(value, fieldName);
+        return normalizeQueryValue(value, fieldName);
     }
     if (Array.isArray(value)) {
-        return value.map((item) =>
-            typeof item === 'string'
-                ? UPPER_REGEX.test(fieldName)
-                    ? item.toUpperCase()
-                    : normalizeQueryValue(item, fieldName)
-                : item,
-        );
+        return value.map((item) => (typeof item === 'string' ? normalizeQueryValue(item, fieldName) : item));
     }
     return value;
 }
@@ -78,8 +70,6 @@ const convertLetterCase = (root: object) => {
             const entry = obj[key];
             if (typeof entry === 'string' && LOWER_REGEX.test(key)) {
                 obj[key] = normalizeQueryValue(entry, key);
-            } else if (typeof entry === 'string' && UPPER_REGEX.test(key)) {
-                obj[key] = entry.toUpperCase();
             } else if (Array.isArray(entry) && LOWER_REGEX.test(key)) {
                 if (depth + 1 > MAX_VARIABLES_DEPTH) {
                     throw new VariablesDepthError();
@@ -87,22 +77,6 @@ const convertLetterCase = (root: object) => {
                 obj[key] = entry.map((item: unknown) => {
                     if (typeof item === 'string') {
                         return normalizeQueryValue(item, key);
-                    }
-                    if (typeof item === 'object' && item !== null) {
-                        if (depth + 2 > MAX_VARIABLES_DEPTH) {
-                            throw new VariablesDepthError();
-                        }
-                        stack.push({ value: item, depth: depth + 2 });
-                    }
-                    return item;
-                });
-            } else if (Array.isArray(entry) && UPPER_REGEX.test(key)) {
-                if (depth + 1 > MAX_VARIABLES_DEPTH) {
-                    throw new VariablesDepthError();
-                }
-                obj[key] = entry.map((item: unknown) => {
-                    if (typeof item === 'string') {
-                        return item.toUpperCase();
                     }
                     if (typeof item === 'object' && item !== null) {
                         if (depth + 2 > MAX_VARIABLES_DEPTH) {
@@ -176,26 +150,6 @@ const casedQueryParams = (query: string, variables?: Record<string, unknown>): s
                         },
                     };
                 }
-            } else if (UPPER_REGEX.test(fieldName)) {
-                recordReferencedVariables(node.value, fieldName, variableFields);
-                if (node.value.kind === 'ListValue') {
-                    const values = node.value.values.map((value) => {
-                        if (value.kind === 'StringValue') {
-                            return {
-                                ...value,
-                                value: value.value.toUpperCase(),
-                            };
-                        }
-                        return value;
-                    });
-                    return {
-                        ...node,
-                        value: {
-                            ...node.value,
-                            values,
-                        },
-                    };
-                }
             }
         },
         Argument(node) {
@@ -217,35 +171,6 @@ const casedQueryParams = (query: string, variables?: Record<string, unknown>): s
                             return {
                                 ...value,
                                 value: normalizeQueryValue(value.value, fieldName),
-                            };
-                        }
-                        return value;
-                    });
-                    return {
-                        ...node,
-                        value: {
-                            ...node.value,
-                            values,
-                        },
-                    };
-                }
-            } else if (UPPER_REGEX.test(fieldName)) {
-                recordReferencedVariables(node.value, fieldName, variableFields);
-                if (node.value.kind === 'StringValue') {
-                    const value = node.value.value.toUpperCase();
-                    return {
-                        ...node,
-                        value: {
-                            ...node.value,
-                            value,
-                        },
-                    };
-                } else if (node.value.kind === 'ListValue') {
-                    const values = node.value.values.map((value) => {
-                        if (value.kind === 'StringValue') {
-                            return {
-                                ...value,
-                                value: value.value.toUpperCase(),
                             };
                         }
                         return value;

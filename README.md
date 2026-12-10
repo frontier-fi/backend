@@ -7,8 +7,8 @@ It runs at [https://api.frontier.fi/graphql](https://api.frontier.fi/graphql). O
 ## Queries
 
 - Pools: `poolGetPool`, `poolGetPools`, `poolGetPoolsCount`, `poolGetSnapshots`, `poolGetFeaturedPools`, `poolEvents`, `aggregatorPools`
-- Tokens: `tokenGetTokens`, `tokenGetTokenDynamicData`, `tokenGetTokensDynamicData`
-- Prices: `tokenGetCurrentPrices`, `tokenGetHistoricalPrices`, `tokenGetRelativePriceChartData`
+- Tokens: `tokenGetTokens`
+- Prices: `tokenGetCurrentPrices`, `tokenGetHistoricalPrices`
 - Protocol: `protocolMetricsChain`, `protocolMetricsAggregated`
 - Swaps: `sorGetSwapPaths`
 

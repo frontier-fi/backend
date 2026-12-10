@@ -17,9 +17,6 @@ import { BasePoolV3 } from '../basePoolV3';
 type WeightedPoolToken = WeightedPoolTokenWithRate;
 
 export class WeightedPoolV3 extends BasePoolV3 implements BasePoolMethodsV3 {
-    public readonly MAX_IN_RATIO = 300000000000000000n; // 0.3
-    public readonly MAX_OUT_RATIO = 300000000000000000n; // 0.3
-
     public readonly tokens: WeightedPoolToken[];
     private readonly tokenMap: Map<string, WeightedPoolToken>;
 

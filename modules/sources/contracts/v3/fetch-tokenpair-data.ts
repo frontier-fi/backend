@@ -7,7 +7,6 @@ import BalancerRouterAbi from '../abis/BalancerRouter';
 interface PoolInput {
     id: string;
     address: string;
-    protocolVersion: number;
     tokens: {
         address: string;
         index: number;
@@ -51,7 +50,6 @@ interface TokenPair {
     effectivePrice: bigint;
     effectivePriceAmountIn: bigint;
     effectivePriceProbeUsd: number;
-    protocolVersion: number;
 }
 
 interface Token {
@@ -194,7 +192,6 @@ function generateTokenPairs(filteredPools: PoolInput[]): TokenPair[] {
             effectivePrice: 0n,
             effectivePriceAmountIn: 0n,
             effectivePriceProbeUsd: 100,
-            protocolVersion: pool.protocolVersion,
         };
         // create pairs between all pool tokens
         for (let i = 0; i < poolTokens.length - 1; i++) {

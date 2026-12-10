@@ -97,13 +97,9 @@ it('reads an empty database', async () => {
             poolEvents: unknown[];
             poolEventsOnChain: unknown[];
             aggregatorPools: unknown[];
-            poolGetAggregatorPools: unknown[];
             tokenGetTokens: unknown[];
             tokenGetCurrentPrices: unknown[];
             tokenGetHistoricalPrices: unknown[];
-            tokenGetTokenDynamicData: null;
-            tokenGetTokensDynamicData: unknown[];
-            tokenGetRelativePriceChartData: unknown[];
             protocolMetricsChain: { chainId: string; poolCount: string; totalLiquidity: string };
             protocolMetricsAggregated: { poolCount: string; chains: { chainId: string }[] };
             sorGetSwapPaths: { protocolVersion: number; returnAmount: string; swaps: unknown[] };
@@ -116,13 +112,9 @@ it('reads an empty database', async () => {
             poolEvents { id }
             poolEventsOnChain: poolEvents(first: 5, where: { chainIn: [SEPOLIA] }) { id type poolId }
             aggregatorPools(where: { chainIn: [SEPOLIA], protocolVersionIn: [3] }) { id chain protocolVersion type address }
-            poolGetAggregatorPools(where: { chainIn: [SEPOLIA] }) { id }
             tokenGetTokens(chains: [SEPOLIA]) { address symbol decimals chainId }
             tokenGetCurrentPrices(chains: [SEPOLIA]) { address price chain }
             tokenGetHistoricalPrices(addresses: ["${MISSING_POOL}"], chain: SEPOLIA, range: SEVEN_DAY) { address prices { price timestamp } }
-            tokenGetTokenDynamicData(address: "${MISSING_POOL}", chain: SEPOLIA) { tokenAddress price }
-            tokenGetTokensDynamicData(addresses: ["${MISSING_POOL}"], chain: SEPOLIA) { tokenAddress price }
-            tokenGetRelativePriceChartData(tokenIn: "${MISSING_POOL}", tokenOut: "${VALID_CHECKSUM.toLowerCase()}", range: SEVEN_DAY, chain: SEPOLIA) { id timestamp price }
             protocolMetricsChain(chain: SEPOLIA) { chainId poolCount totalLiquidity numLiquidityProviders }
             protocolMetricsAggregated(chains: [SEPOLIA]) { poolCount totalLiquidity chains { chainId poolCount } }
             sorGetSwapPaths(chain: SEPOLIA, tokenIn: "${MISSING_POOL}", tokenOut: "0x0000000000000000000000000000000000000002", swapType: EXACT_IN, swapAmount: "1", useProtocolVersion: 3, considerPoolsWithHooks: false) {
@@ -139,13 +131,9 @@ it('reads an empty database', async () => {
     expect(empty.poolEvents).toEqual([]);
     expect(empty.poolEventsOnChain).toEqual([]);
     expect(empty.aggregatorPools).toEqual([]);
-    expect(empty.poolGetAggregatorPools).toEqual([]);
     expect(empty.tokenGetTokens).toEqual([]);
     expect(empty.tokenGetCurrentPrices).toEqual([]);
     expect(empty.tokenGetHistoricalPrices).toEqual([]);
-    expect(empty.tokenGetTokenDynamicData).toBeNull();
-    expect(empty.tokenGetTokensDynamicData).toEqual([]);
-    expect(empty.tokenGetRelativePriceChartData).toEqual([]);
     expect(empty.protocolMetricsChain.chainId).toBe('11155111');
     expect(Number(empty.protocolMetricsChain.poolCount)).toBe(0);
     expect(Number(empty.protocolMetricsAggregated.poolCount)).toBe(0);
@@ -408,7 +396,6 @@ it('reads the known pools and the public list', async () => {
             priced: unknown[];
             otherChain: { id: string }[];
             aggregators: { id: string; chain: string; protocolVersion: number; type: string; address: string }[];
-            legacyAggregators: { id: string }[];
         }>(
             `
                 query ($id: String!) {
@@ -439,9 +426,6 @@ it('reads the known pools and the public list', async () => {
                         type
                         address
                     }
-                    legacyAggregators: poolGetAggregatorPools(where: { chainIn: [SEPOLIA], protocolVersionIn: [3] }) {
-                        id
-                    }
                 }
             `,
             { variables: { id: quotePoolId } },
@@ -457,7 +441,6 @@ it('reads the known pools and the public list', async () => {
         expect(pool.address).toMatch(LOWER_ADDRESS);
         expect(POOL_TYPES).toContain(pool.type);
     }
-    expect(otherFilters.legacyAggregators.length).toBeGreaterThan(0);
 
     const tokensOnChain = data(
         await graphql<{ tokenGetTokens: { address: string; decimals: number; chainId: number; symbol: string }[] }>(
@@ -711,9 +694,6 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
         await graphql<{
             tokenGetCurrentPrices: { address: string; chain: string; price: number }[];
             tokenGetHistoricalPrices: { address: string; chain: string; prices: { price: number }[] }[];
-            tokenGetRelativePriceChartData: { price: string }[];
-            tokenGetTokenDynamicData: { tokenAddress: string; price: number } | null;
-            tokenGetTokensDynamicData: { tokenAddress: string; price: number }[];
         }>(
             `
                 query ($tokenIn: String!, $tokenOut: String!) {
@@ -732,20 +712,6 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
                             price
                         }
                     }
-                    tokenGetRelativePriceChartData(tokenIn: $tokenIn, tokenOut: $tokenOut, range: ALL, chain: SEPOLIA) {
-                        id
-                        timestamp
-                        price
-                    }
-                    tokenGetTokenDynamicData(address: $tokenIn, chain: SEPOLIA) {
-                        tokenAddress
-                        price
-                        updatedAt
-                    }
-                    tokenGetTokensDynamicData(addresses: [$tokenIn, $tokenOut], chain: SEPOLIA) {
-                        tokenAddress
-                        price
-                    }
                 }
             `,
             { variables: { tokenIn: quoteTokenIn, tokenOut: quoteTokenOut } },
@@ -760,12 +726,6 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
         expect(Number.isFinite(price.price)).toBe(true);
     }
     expect(Array.isArray(current.tokenGetHistoricalPrices)).toBe(true);
-    expect(Array.isArray(current.tokenGetRelativePriceChartData)).toBe(true);
-    expect(Array.isArray(current.tokenGetTokensDynamicData)).toBe(true);
-    if (current.tokenGetTokenDynamicData) {
-        expect(current.tokenGetTokenDynamicData.tokenAddress).toBe(quoteTokenIn);
-        expect(Number.isFinite(current.tokenGetTokenDynamicData.price)).toBe(true);
-    }
 
     await runJob('update-liquidity-for-inactive-pools');
     await runJob('sync-snapshots');
@@ -895,7 +855,6 @@ it('quotes an exact-in and an exact-out swap', async () => {
             useProtocolVersion: 3
             considerPoolsWithHooks: $hooks
             poolIds: [$poolId]
-            queryBatchSwap: false
         ) {
             protocolVersion
             tokenIn

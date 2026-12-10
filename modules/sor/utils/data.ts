@@ -5,7 +5,6 @@ import { prisma } from '../../../prisma/prisma-client';
 import { PrismaPoolAndHookWithDynamic, HookData } from '../../../prisma/prisma-types';
 import config from '../../../config';
 import { chainToChainId } from '../../../config/chain-id-to-chain';
-import { poolsToIgnore } from './constants';
 import { tokenService } from '../../token/token.service';
 import { env } from '../../../apps/env';
 import { logger } from '../../common/logger';
@@ -35,7 +34,6 @@ type CachedChainPools = {
 // Bounded strictly by the number of configured chains; user-supplied poolIds and automatic thresholds filter in memory.
 const chainPoolsCache = new Map<Chain, CachedChainPools>();
 const inFlight = new Map<Chain, Promise<{ pools: SORDbPool[]; bufferPools: BufferPoolData[] }>>();
-const IGNORED_POOL_IDS = new Set(poolsToIgnore.map((id) => id.toLowerCase()));
 const MIN_AUTO_POOL_LIQUIDITY = 100;
 
 export function clearSorPoolsCache(): void {
@@ -104,9 +102,6 @@ export async function getBasePoolsFromDb(
             const poolId = pool.id.toLowerCase();
             if (poolIdFilter) {
                 return poolIdFilter.has(poolId);
-            }
-            if (IGNORED_POOL_IDS.has(poolId)) {
-                return false;
             }
             return chain === 'SEPOLIA' || (pool.dynamicData?.totalLiquidity ?? 0) >= MIN_AUTO_POOL_LIQUIDITY;
         })

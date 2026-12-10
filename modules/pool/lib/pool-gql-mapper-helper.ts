@@ -51,11 +51,7 @@ export function mapAprItems(pool: Pick<PrismaPoolMinimal, 'aprItems'>): GqlPoolA
     return aprItems;
 }
 
-export function mapPoolToken(
-    poolToken: PrismaPoolTokenWithExpandedNesting,
-    protocolVersion: number,
-    nestedPercentage = 1,
-): GqlPoolTokenDetail {
+export function mapPoolToken(poolToken: PrismaPoolTokenWithExpandedNesting, nestedPercentage = 1): GqlPoolTokenDetail {
     const { nestedPool } = poolToken;
 
     const hasNestedPool = nestedPool !== null && nestedPool.id !== poolToken.poolId;
@@ -92,7 +88,6 @@ function mapNestedPool(nestedPool: PrismaNestedPoolWithSingleLayerNesting, token
 
     return {
         ...nestedPool,
-        owner: nestedPool.swapFeeManager, // Keep for backwards compatibility
         liquidityManagement: (nestedPool.liquidityManagement as LiquidityManagement) || undefined,
         totalLiquidity: `${totalLiquidity}`,
         totalShares: `${totalShares}`,
@@ -105,7 +100,6 @@ function mapNestedPool(nestedPool: PrismaNestedPoolWithSingleLayerNesting, token
                     ...token,
                     nestedPool: null,
                 },
-                nestedPool.protocolVersion,
                 percentOfSupplyNested,
             ),
         ),

@@ -1,7 +1,6 @@
 import { Chain, PrismaPoolAprItem, PrismaPoolAprType } from '@prisma/client';
 import { AprHandler, AprPreservationRule } from './types';
 import { AprRepository } from './apr-repository';
-import _ from 'lodash';
 import { logger } from '../common/logger';
 
 export class AprManager {

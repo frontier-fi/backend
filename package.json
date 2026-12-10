@@ -25,8 +25,7 @@
         "vitest": "vitest",
         "task": "bun run tasks/index.ts",
         "sor-data": "bun run test/testData/index.ts false",
-        "sor-data:overwrite": "bun run test/testData/index.ts true",
-        "sor-data:debug": "bun run test/testData/index.ts true true"
+        "sor-data:overwrite": "bun run test/testData/index.ts true"
     },
     "dependencies": {
         "@aave-dao/aave-address-book": "^4.74.6",

@@ -1,4 +1,3 @@
-import moment from 'moment-timezone';
 import { prisma } from '../../prisma/prisma-client';
 import { Cache } from 'memory-cache';
 import { Chain } from '@prisma/client';
@@ -76,7 +75,6 @@ export class ProtocolService {
                     where: { chain },
                 })
                 .then((records) => _.keyBy(records, 'id') as Record<string, (typeof records)[0]>),
-            ,
         ]);
 
         const pools = dbPools
@@ -103,13 +101,6 @@ export class ProtocolService {
         const yieldCapture24h = _.sumBy(pools, (pool) => (!pool.dynamicData ? 0 : pool.dynamicData.yieldCapture24h));
         const surplus24 = _.sumBy(pools, (pool) => (!pool.dynamicData ? 0 : pool.dynamicData.surplus24h));
 
-        const protocolSwapFees24h = _.sumBy(pools, (pool) =>
-            !pool.dynamicData ? 0 : pool.dynamicData.protocolFees24h,
-        );
-        const protocolYieldCapture24h = _.sumBy(pools, (pool) =>
-            !pool.dynamicData ? 0 : pool.dynamicData.protocolYieldCapture24h,
-        );
-
         const protocolData = {
             chainId: `${config[chain].chain.id}`,
             totalLiquidity: `${totalLiquidity}`,
@@ -120,8 +111,6 @@ export class ProtocolService {
             swapFee24h: `${swapFee24h}`,
             yieldCapture24h: `${yieldCapture24h}`,
             surplus24h: `${surplus24}`,
-            protocolSwapFee24h: `${protocolSwapFees24h}`,
-            protocolYieldCapture24h: `${protocolYieldCapture24h}`,
             numLiquidityProviders: `${holdersQueryResponse._sum.holdersCount || '0'}`,
         };
 

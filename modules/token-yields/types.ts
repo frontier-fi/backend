@@ -42,19 +42,7 @@ export interface TokenYieldHttpFetchConfig {
     scale?: number;
     average?: boolean;
     convert?: (num: number) => number | Promise<number>;
-    skipSSL?: boolean;
     extractors: readonly EntryExtractor[];
-}
-
-export interface TokenYieldContractFetchConfig {
-    name?: string; // for devs to know what token is this
-    chain: Chain;
-    contract: string;
-    token: string;
-    abi: string;
-    functionName: string;
-    args?: string[];
-    parser: (result: any) => number;
 }
 
 export interface AaveAddressBookEntry {
@@ -85,15 +73,7 @@ export interface TokenYieldConfig {
     aaveV4?: {
         markets: AaveV4AddressBookEntry[];
     };
-    euler?: {
-        url: string;
-        lens: string;
-        chain: Chain;
-    };
     http?: TokenYieldHttpFetchConfig[];
-    contract?: {
-        calls: TokenYieldContractFetchConfig[];
-    };
     rateProvider?: RateProviderYieldConfig;
     teth?: {
         address: string;

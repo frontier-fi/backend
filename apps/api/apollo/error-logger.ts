@@ -45,9 +45,6 @@ export const apolloErrorLoggerPlugin: ApolloServerPlugin<ResolverContext> = {
                     if (CLIENT_ERROR_CODES.has(err.extensions?.code as string)) {
                         continue;
                     }
-                    if (err.message === 'SOR queryBatchSwap failed') {
-                        continue;
-                    }
 
                     logger.error('GraphQL execution error', {
                         operationName: ctx.operationName ?? request.operationName ?? 'anonymous',

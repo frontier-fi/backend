@@ -93,7 +93,7 @@ export class SorService {
                         .flatMap((pool) => [
                             ...pool.tokens.flatMap((t) => [t.token.address, t.token.underlyingTokenAddress]),
                             // v3 supports add/remove liquidity paths, so BPT addresses are valid swap tokens
-                            ...(input.protocolVersion === 3 ? [pool.address] : []),
+                            pool.address,
                         ])
                         .filter((t) => t !== null),
                 ),

@@ -13,12 +13,6 @@ export type SwapStats = {
     swapsCount: number;
 };
 
-export type TokenAmount = {
-    address: string;
-    amount: string;
-    valueUSD: number;
-};
-
 export interface SwapRepository {
     getSwapsForPricing: (chain: Chain) => Promise<SwapEvent[]>;
 }
@@ -48,16 +42,6 @@ export interface BlockNumbersRepository extends LatestEventRepository {
     getDailyBlockNumbers: (chain: Chain, days: number) => Promise<{ timestamp: number; number: number }[]>;
 }
 
-export interface TokenFlowsRepository {
-    getAllEventsForTimeRange: (
-        chain: Chain,
-        poolId: string,
-        startTime?: number,
-        endTime?: number,
-    ) => Promise<(SwapEvent | JoinExitEvent)[]>;
-}
-
 export interface EventStoreRepository {
     storeEvents: (events: (SwapEvent | JoinExitEvent)[]) => Promise<boolean>;
-    upsertEvents: (events: (SwapEvent | JoinExitEvent)[]) => Promise<boolean>;
 }

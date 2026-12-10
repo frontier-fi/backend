@@ -1,4 +1,3 @@
-import { TokenPriceItem } from './token-types';
 import { prisma } from '../../prisma/prisma-client';
 import { TokenPriceService } from './lib/token-price.service';
 import {
@@ -7,7 +6,6 @@ import {
     PrismaPriceRateProviderData,
     PrismaToken,
     PrismaTokenCurrentPrice,
-    PrismaTokenDynamicData,
     PrismaTokenPrice,
     PrismaTokenTypeOption,
 } from '@prisma/client';
@@ -22,14 +20,12 @@ import {
     QueryTokenGetTokensArgs,
 } from '../../apps/api/gql/generated-schema';
 import { createHash } from 'node:crypto';
-import { Dictionary } from 'lodash';
 import config from '../../config';
 import { addressesMatch, normalizeAddress } from '../web3/addresses';
 import { BoundedLruCache } from '../common/bounded-cache';
 import { stableStringify } from '../common/stable-stringify';
 
 const TOKEN_PRICES_CACHE_KEY = `token:prices:current`;
-const TOKEN_PRICES_24H_AGO_CACHE_KEY = `token:prices:24h-ago`;
 const ALL_TOKENS_CACHE_KEY = `tokens:all`;
 const RATE_PROVIDERS_CACHE_KEY = `token:rate-providers`;
 const RATE_PROVIDERS_TTL_MS = 5 * 60 * 1000;
@@ -89,17 +85,6 @@ export class TokenService {
         });
         this.inFlight.set(scopedKey, promise);
         return promise;
-    }
-
-    public async getToken(address: string, chain: Chain): Promise<PrismaToken | null> {
-        return prisma.prismaToken.findUnique({
-            where: {
-                address_chain: {
-                    address: normalizeAddress(address),
-                    chain,
-                },
-            },
-        });
     }
 
     /**
@@ -224,20 +209,6 @@ export class TokenService {
                     !token.types.includes('BPT'),
             )
             .filter((token) => types.every((type) => token.types.includes(type)));
-
-        // Use once prisma is setup with relationJoins, otherwise fails with too many bindings
-        // if (args.where?.typeIn) {
-        //     where.types = { some: { type: { in: args.where.typeIn } } };
-        // }
-        // const tokens = await prisma.prismaToken
-        //     .findMany({
-        //         where,
-        //         include: {
-        //             types: true,
-        //         },
-        //         orderBy: { tvl: 'desc' },
-        //     })
-        //     .then((tokens) => tokens.map((token) => ({ ...token, types: token.types.map((type) => type.type) || [] })));
 
         for (const chain of chains) {
             const weth = tokens.find(
@@ -403,64 +374,8 @@ export class TokenService {
         return tokenPrices;
     }
 
-    public async getTokenPricesForChains(chains: Chain[]): Promise<Dictionary<PrismaTokenCurrentPrice[]>> {
-        const response: Dictionary<PrismaTokenCurrentPrice[]> = {};
-
-        for (const chain of chains) {
-            response[chain] = await this.getTokenPrices(chain);
-        }
-
-        return response;
-    }
-
     public async getCurrentTokenPrices(chains: Chain[]): Promise<PrismaTokenCurrentPrice[]> {
         return this.tokenPriceService.getCurrentTokenPrices(chains);
-    }
-
-    public getPriceForToken(tokenPrices: PrismaTokenCurrentPrice[], tokenAddress: string, chain: Chain): number {
-        return this.tokenPriceService.getPriceForToken(tokenPrices, tokenAddress, chain);
-    }
-
-    public async getTokenDynamicData(tokenAddress: string, chain: Chain): Promise<PrismaTokenDynamicData | null> {
-        const token = await prisma.prismaToken.findUnique({
-            where: {
-                address_chain: {
-                    address: normalizeAddress(tokenAddress),
-                    chain: chain,
-                },
-            },
-            include: {
-                dynamicData: true,
-            },
-        });
-
-        if (token) {
-            return token.dynamicData;
-        }
-
-        return null;
-    }
-
-    public async getTokensDynamicData(tokenAddresses: string[], chain: Chain): Promise<PrismaTokenDynamicData[]> {
-        const tokens = await prisma.prismaToken.findMany({
-            where: {
-                address: { in: tokenAddresses.map((address) => normalizeAddress(address)) },
-                chain: chain,
-            },
-            include: {
-                dynamicData: true,
-            },
-        });
-
-        // why doesn't this work with map??
-        const dynamicData: PrismaTokenDynamicData[] = [];
-        for (const token of tokens) {
-            if (token.dynamicData) {
-                dynamicData.push(token.dynamicData);
-            }
-        }
-
-        return dynamicData;
     }
 
     public async getTokenPricesForRange(
@@ -469,15 +384,6 @@ export class TokenService {
         chain: Chain,
     ): Promise<PrismaTokenPrice[]> {
         return this.tokenPriceService.getTokenPricesForRange(tokenAddress, range, chain);
-    }
-
-    public async getRelativeDataForRange(
-        tokenIn: string,
-        tokenOut: string,
-        range: GqlTokenChartDataRange,
-        chain: Chain,
-    ): Promise<TokenPriceItem[]> {
-        return this.tokenPriceService.getRelativeDataForRange(tokenIn, tokenOut, range, chain);
     }
 
     public async purgeOldTokenPricesForAllChains() {

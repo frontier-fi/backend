@@ -42,39 +42,6 @@ const resolvers: Resolvers = {
             }
             return result;
         },
-        tokenGetTokenDynamicData: async (_parent, { address, chain }, context) => {
-            const data = await tokenService.getTokenDynamicData(address, chain);
-
-            return data
-                ? {
-                      ...data,
-                      id: data.coingeckoId,
-                      fdv: data.fdv ? `${data.fdv}` : null,
-                      marketCap: data.marketCap ? `${data.marketCap}` : null,
-                      updatedAt: data.updatedAt.toUTCString(),
-                  }
-                : null;
-        },
-        tokenGetTokensDynamicData: async (_parent, { addresses, chain }, context) => {
-            const items = await tokenService.getTokensDynamicData(addresses, chain);
-
-            return items.map((item) => ({
-                ...item,
-                id: item.coingeckoId,
-                fdv: item.fdv ? `${item.fdv}` : null,
-                marketCap: item.marketCap ? `${item.marketCap}` : null,
-                updatedAt: item.updatedAt.toUTCString(),
-            }));
-        },
-        tokenGetRelativePriceChartData: async (_parent, { tokenIn, tokenOut, range, chain }, context) => {
-            const data = await tokenService.getRelativeDataForRange(tokenIn, tokenOut, range, chain);
-
-            return data.map((item) => ({
-                id: `${tokenIn}-${tokenOut}-${item.timestamp}`,
-                timestamp: item.timestamp,
-                price: `${item.price}`,
-            }));
-        },
     },
 };
 

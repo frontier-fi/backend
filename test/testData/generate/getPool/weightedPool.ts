@@ -3,7 +3,7 @@ import VaultV3Abi from '../../../../modules/sources/contracts/abis/VaultV3';
 import { getBatchedPublicClient, resolveMulticall3Address, resolveVaultAddress } from '../getSwapPath';
 
 import { TransformBigintToString } from '../../types';
-import { vaultExplorerAbi } from '../abi/vaultExplorer';
+import vaultExplorerAbi from '../../../../modules/sources/contracts/abis/VaultExplorer';
 
 export type WeightedImmutable = {
     tokens: bigint[];

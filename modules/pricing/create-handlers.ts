@@ -38,10 +38,6 @@ export function createPoolInitDownstreamHandlers(): PriceHandler[] {
     ];
 }
 
-export function createHandlers(chains: Chain[]): PriceHandler[] {
-    return [createCoingeckoHandler(chains), ...createDownstreamHandlers()];
-}
-
 function getCoingeckoConfigForChains(chains: Chain[]) {
     const excludedTokenAddresses: { address: string; chain: Chain }[] = [];
 

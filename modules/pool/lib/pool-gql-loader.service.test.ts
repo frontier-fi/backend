@@ -565,7 +565,6 @@ describe('PoolGqlLoaderService', () => {
             ['negative minTvl', { where: { minTvl: -10 } }],
             ['NaN minTvl', { where: { minTvl: Number.NaN } }],
             ['Infinity minTvl', { where: { minTvl: Number.POSITIVE_INFINITY } }],
-            ['negative createTime.gt', { where: { createTime: { gt: -1 } } }],
         ])('rejects %s in PoolAggregatorLoader.aggregatorPools before hitting Prisma', async (_label, args) => {
             const aggregatorLoader = new PoolAggregatorLoader();
             const tokenSpy = vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);

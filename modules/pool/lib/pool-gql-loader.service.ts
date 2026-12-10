@@ -312,10 +312,9 @@ export class PoolGqlLoaderService {
             liquidityManagement: (pool.liquidityManagement as LiquidityManagement) || undefined,
             hook: mapHookToGqlHook(pool.hook as HookData),
             incentivized: pool.categories.some((category) => category === 'INCENTIVIZED'),
-            vaultVersion: pool.protocolVersion,
             decimals: 18,
             dynamicData: this.getPoolDynamicData(pool),
-            poolTokens: pool.tokens.map((token) => mapPoolToken(token, pool.protocolVersion)),
+            poolTokens: pool.tokens.map((token) => mapPoolToken(token)),
             userBalance: this.getUserBalance(pool, userWalletbalances),
             categories: filterValidPoolFilterCategories(pool.categories),
             tags: pool.categories,
@@ -563,26 +562,6 @@ export class PoolGqlLoaderService {
             },
             ...(requestedCategories.length > 0 ? { categories: { hasSome: requestedCategories } } : {}),
             ...(excludedCategories.size > 0 ? { NOT: { categories: { hasSome: [...excludedCategories] } } } : {}),
-            filters: {
-                ...(where?.filterNotIn
-                    ? {
-                          every: {
-                              filterId: {
-                                  notIn: where.filterNotIn,
-                              },
-                          },
-                      }
-                    : {}),
-                ...(where?.filterIn
-                    ? {
-                          some: {
-                              filterId: {
-                                  in: where.filterIn,
-                              },
-                          },
-                      }
-                    : {}),
-            },
             ...(where?.hasHook !== undefined && where.hasHook
                 ? { hook: { path: ['address'], string_starts_with: '0x' } }
                 : where?.hasHook !== undefined && !where.hasHook
@@ -631,11 +610,9 @@ export class PoolGqlLoaderService {
         const mappedData = {
             chain: pool.chain as GqlChain,
             decimals: 18,
-            owner: pool.swapFeeManager, // Keep for backwards compatibility
             dynamicData: this.getPoolDynamicData(pool),
-            poolTokens: pool.tokens.map((token) => mapPoolToken(token, pool.protocolVersion)),
+            poolTokens: pool.tokens.map((token) => mapPoolToken(token)),
             userBalance: this.getUserBalance(pool, userWalletbalances),
-            vaultVersion: poolWithoutTypeData.protocolVersion,
             categories: filterValidPoolFilterCategories(pool.categories),
             tags: pool.categories,
             hook: mapHookToGqlHook(pool.hook as HookData),
@@ -751,22 +728,6 @@ export class PoolGqlLoaderService {
             lifetimeSwapFees: `${fixedNumber(lifetimeSwapFees, 2)}`,
             holdersCount: `${holdersCount}`,
             swapsCount: `${swapsCount}`,
-            sharePriceAth: '0',
-            sharePriceAtl: '0',
-            totalLiquidityAth: '0',
-            totalLiquidityAtl: '0',
-            volume24hAtl: '0',
-            volume24hAth: '0',
-            fees24hAtl: '0',
-            fees24hAth: '0',
-            sharePriceAthTimestamp: 0,
-            sharePriceAtlTimestamp: 0,
-            totalLiquidityAthTimestamp: 0,
-            totalLiquidityAtlTimestamp: 0,
-            fees24hAthTimestamp: 0,
-            fees24hAtlTimestamp: 0,
-            volume24hAthTimestamp: 0,
-            volume24hAtlTimestamp: 0,
             protocolYieldCapture24h: `${fixedNumber(protocolYieldCapture24h || 0, 2)}`,
             protocolYieldCapture48h: `${fixedNumber(protocolYieldCapture48h || 0, 2)}`,
             protocolFees24h: `${fixedNumber(protocolFees24h || 0, 2)}`,

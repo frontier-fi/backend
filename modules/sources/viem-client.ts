@@ -1,24 +1,10 @@
-import {
-    Chain as ViemChain,
-    createPublicClient,
-    http,
-    HttpRequestError,
-    HttpTransportConfig,
-    PublicClient,
-    Transport,
-} from 'viem';
+import { Chain as ViemChain, createPublicClient, http, HttpRequestError, HttpTransportConfig, Transport } from 'viem';
 import { base, mainnet, monad, sepolia } from 'viem/chains';
 import { Chain } from '@prisma/client';
 import config from '../../config';
 import { logger } from '../common/logger';
 
 export type ViemClient = ReturnType<typeof getViemClient>;
-
-// Use this interface for easier mocking
-export interface IViemClient {
-    multicall: PublicClient['multicall'];
-    readContract: PublicClient['readContract'];
-}
 
 const NON_RETRYABLE_HTTP_STATUS_CODES = new Set([401, 403, 404]);
 const RETRYABLE_RPC_CODES = new Set([-1, -32005, -32603, 429, -32007]);

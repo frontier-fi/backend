@@ -192,14 +192,4 @@ export class PricingService {
         }
         return this.repository.updatePrices(priceItems, tokens);
     }
-
-    async calculatePrices(
-        chain: Chain,
-        tokenAddresses?: string[],
-    ): Promise<{
-        updatedTokenAddresses: string[];
-        priceItems: PriceItem[];
-    }> {
-        return this.updatePrices(chain, tokenAddresses, true);
-    }
 }

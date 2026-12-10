@@ -57,12 +57,6 @@ export type JoinExitEvent = PrismaPoolEvent & {
     };
 };
 
-export const poolsIncludeForAprs = Prisma.validator<Prisma.PrismaPoolDefaultArgs>()({
-    include: { dynamicData: true, tokens: { include: { token: true } } },
-});
-
-export type PoolForAPRs = Prisma.PrismaPoolGetPayload<typeof poolsIncludeForAprs>;
-
 const poolTokenWithDynamicData = Prisma.validator<Prisma.PrismaPool$tokensArgs>()({
     include: { token: true },
 });
@@ -205,66 +199,7 @@ export type PrismaTokenWithTypes = PrismaToken & {
     types: PrismaTokenTypeOption[];
 };
 
-export const prismaPoolMinimal = Prisma.validator<Prisma.PrismaPoolDefaultArgs>()({
-    include: {
-        dynamicData: true,
-        allTokens: {
-            include: {
-                token: {
-                    include: {
-                        types: true,
-                    },
-                },
-                nestedPool: {
-                    include: {
-                        allTokens: {
-                            include: {
-                                token: {
-                                    include: {
-                                        types: true,
-                                    },
-                                },
-                            },
-                        },
-                    },
-                },
-            },
-        },
-        aprItems: true,
-        tokens: {
-            orderBy: { index: 'asc' },
-            include: {
-                token: {
-                    include: { types: true },
-                },
-                nestedPool: {
-                    include: {
-                        dynamicData: true,
-                        tokens: {
-                            orderBy: { index: 'asc' },
-                            include: {
-                                token: {
-                                    include: { types: true },
-                                },
-                                nestedPool: {
-                                    include: {
-                                        dynamicData: true,
-                                        tokens: {
-                                            orderBy: { index: 'asc' },
-                                            include: {
-                                                token: true,
-                                            },
-                                        },
-                                    },
-                                },
-                            },
-                        },
-                    },
-                },
-            },
-        },
-    },
-});
+export const prismaPoolMinimal = prismaPoolWithExpandedNesting;
 
 export type PrismaPoolMinimal = Prisma.PrismaPoolGetPayload<typeof prismaPoolMinimal>;
 
@@ -281,14 +216,6 @@ export const prismaPoolAndHookWithDynamic = Prisma.validator<Prisma.PrismaPoolDe
 });
 
 export type PrismaPoolAndHookWithDynamic = Prisma.PrismaPoolGetPayload<typeof prismaPoolAndHookWithDynamic>;
-
-const prismaPoolWithDynamic = Prisma.validator<Prisma.PrismaPoolDefaultArgs>()({
-    include: {
-        dynamicData: true,
-    },
-});
-
-export type PrismaPoolWithDynamic = Prisma.PrismaPoolGetPayload<typeof prismaPoolWithDynamic>;
 
 // Define which properties should be replaced and with what type
 type PoolJsonTypesMap = {

@@ -12,11 +12,6 @@ export async function getTokenAmountHuman(tokenAddr: string, humanAmount: string
     return TokenAmount.fromHumanAmount(token, humanAmount as `${number}`);
 }
 
-export async function getTokenAmountRaw(tokenAddr: string, rawAmount: string, chain: Chain): Promise<TokenAmount> {
-    const token = await getToken(tokenAddr, chain);
-    return TokenAmount.fromRawAmount(token, rawAmount);
-}
-
 /**
  * Gets a b-sdk Token based off tokenAddr.
  * @param address
@@ -39,7 +34,6 @@ export const swapPathsZeroResponse = (tokenIn: string, tokenOut: string, chain: 
         paths: [],
         tokenAddresses: [],
         swapType: 'EXACT_IN',
-        vaultVersion: 3,
         protocolVersion: 3,
         tokenIn: replaceZeroAddressWithEth(tokenIn, chain),
         tokenOut: replaceZeroAddressWithEth(tokenOut, chain),
