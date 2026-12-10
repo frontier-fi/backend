@@ -3,6 +3,8 @@ import { GraphQLFormattedError } from 'graphql';
 import { logger } from '../../../modules/common/logger';
 import { ResolverContext } from '../gql/resolver-context';
 
+export const REQUEST_ABORTED_ERROR_CODE = 'REQUEST_ABORTED';
+
 const CLIENT_ERROR_CODES = new Set([
     'BAD_REQUEST',
     'BAD_USER_INPUT',
@@ -43,6 +45,9 @@ export const apolloErrorLoggerPlugin: ApolloServerPlugin<ResolverContext> = {
             async didEncounterErrors(ctx) {
                 for (const err of ctx.errors) {
                     if (CLIENT_ERROR_CODES.has(err.extensions?.code as string)) {
+                        continue;
+                    }
+                    if (err.extensions?.code === REQUEST_ABORTED_ERROR_CODE) {
                         continue;
                     }
                     if (err.message === 'SOR queryBatchSwap failed') {

@@ -6,7 +6,7 @@ import * as http from 'http';
 import { DocumentNode } from 'graphql';
 import { env } from '../env';
 import { loadRestRoutes } from './rest-routes';
-import { corsMiddleware, jsonErrorHandler, lowerCaseMiddleware } from './middleware';
+import { corsMiddleware, createLowerCaseMiddleware, jsonErrorHandler } from './middleware';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { ApolloServerPluginUsageReporting } from '@apollo/server/plugin/usageReporting';
 import { ApolloServerPluginLandingPageLocalDefault } from '@apollo/server/plugin/landingPage/default';
@@ -15,7 +15,7 @@ import { schema } from './gql/generated-schema-ast';
 import { resolvers } from './gql/resolvers';
 import { ResolverContext, resolverContext } from './gql/resolver-context';
 import { apolloErrorLoggerPlugin, formatApolloError } from './apollo/error-logger';
-import { apolloProtection } from './apollo/armor';
+import { apolloProtection, maxTokensForServer } from './apollo/armor';
 import { createApolloEdgePlugin, EdgeCacheStats } from './apollo/edge';
 import { startMemoryLogging } from './memory-logger';
 import type { Stoppable } from '../shutdown';
@@ -41,7 +41,7 @@ const configureHelmet = (app: express.Express) => {
 
 const configureMiddlewares = (app: express.Express) => {
     app.use(corsMiddleware);
-    app.use('/graphql', lowerCaseMiddleware);
+    app.use('/graphql', createLowerCaseMiddleware(maxTokensForServer(env)));
 };
 
 const configureApolloServer = async (
@@ -53,7 +53,7 @@ const configureApolloServer = async (
     apolloCache: BoundedLruCache<string>;
     getEdgeStats?: () => EdgeCacheStats;
 }> => {
-    const protection = apolloProtection();
+    const protection = apolloProtection(env);
     const plugins = [...protection.plugins, ApolloServerPluginDrainHttpServer({ httpServer }), apolloErrorLoggerPlugin];
 
     plugins.push(ApolloServerPluginLandingPageLocalDefault({ document: examplePoolsQuery }));
@@ -97,7 +97,7 @@ const configureApolloServer = async (
         '/graphql',
         express.json(),
         expressMiddleware(server, {
-            context: async ({ req }) => resolverContext(req),
+            context: async ({ req, res }) => resolverContext(req, res),
         }),
     );
 

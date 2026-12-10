@@ -6,6 +6,7 @@ import tokenResolver from './resolvers/token.resolvers';
 
 export const resolvers = {
     Date: scalarResolver.Date!,
+    AmountHumanReadable: scalarResolver.AmountHumanReadable!,
     Query: {
         ...poolResolver.Query,
         ...protocolResolver.Query,

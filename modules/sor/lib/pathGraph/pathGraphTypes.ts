@@ -30,6 +30,7 @@ export interface PathGraphTraversalConfig {
     maxCandidatesGlobally?: number;
     minSwapAmountRatio: number;
     poolIdsToInclude?: string[];
+    deadlineMs?: number;
 }
 
 export interface PathSegment {
