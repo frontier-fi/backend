@@ -5,6 +5,8 @@ import { addressesMatch } from '../../web3/addresses';
 import { getToken } from './helpers';
 
 export const MAX_SOR_POOL_IDS = 10;
+const MAX_SWAP_AMOUNT_LENGTH = 100;
+const POSITIVE_DECIMAL_REGEX = /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/;
 
 export function normalizeSorPoolIds(poolIds?: readonly string[] | null): string[] | undefined {
     if (!poolIds || poolIds.length === 0) {
@@ -19,8 +21,16 @@ export function normalizeSorPoolIds(poolIds?: readonly string[] | null): string[
 }
 
 export function isValidSwapRequest(tokenIn: string, tokenOut: string, swapAmount: string, chain: Chain): boolean {
+    if (
+        typeof swapAmount !== 'string' ||
+        swapAmount.length > MAX_SWAP_AMOUNT_LENGTH ||
+        !POSITIVE_DECIMAL_REGEX.test(swapAmount)
+    ) {
+        return false;
+    }
+
     const swapAmountNumber = Number(swapAmount);
-    if (Number.isNaN(swapAmountNumber) || swapAmountNumber <= 0) {
+    if (!Number.isFinite(swapAmountNumber) || swapAmountNumber <= 0) {
         return false;
     }
 

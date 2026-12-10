@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { ApolloServer, HeaderMap } from '@apollo/server';
 import { buildSchema, GraphQLEnumType } from 'graphql';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -536,6 +537,169 @@ describe('apolloEdgePlugin', () => {
         // A distinct IPv6 /64 prefix gets its own bucket
         expect((await runFrom('2001:db8:abcd:13::1', '{ poolGetPoolsCount }')).errors).toBeUndefined();
         expect(edge.getStats().rateLimitBuckets).toBe(2);
+
+        await server.stop();
+    });
+
+    it('treats a disconnected in-flight leader as aborted so waiting clients retry and deduplicate cleanly', async () => {
+        const edge = createApolloEdgePlugin({ SOR_INSTANCE: false })!;
+        let callCount = 0;
+        let resolveFirstEntered!: () => void;
+        const firstEntered = new Promise<void>((resolve) => {
+            resolveFirstEntered = resolve;
+        });
+
+        const sorGetSwapPaths = vi.fn((_parent: unknown, _args: unknown, context: ResolverContext) => {
+            callCount += 1;
+            const currentCall = callCount;
+            if (currentCall === 1) {
+                return new Promise((_resolve, reject) => {
+                    context.res?.once('close', () => {
+                        if (!context.res?.writableFinished) {
+                            reject(new Error('SOR Request aborted: The operation was cancelled.'));
+                        }
+                    });
+                    resolveFirstEntered();
+                });
+            }
+            return Promise.resolve({ returnAmount: '1.5' });
+        });
+
+        const server = new ApolloServer<ResolverContext>({
+            typeDefs: schema,
+            resolvers: { Query: { sorGetSwapPaths } },
+            plugins: [edge.plugin],
+        });
+        await server.start();
+
+        const makeMockRes = (overrides: { writableFinished?: boolean; closed?: boolean; destroyed?: boolean } = {}) =>
+            Object.assign(new EventEmitter(), {
+                writableFinished: false,
+                closed: false,
+                destroyed: false,
+                ...overrides,
+            }) as unknown as ResolverContext['res'] & EventEmitter;
+
+        const runWithRes = async (res: ResolverContext['res']) => {
+            const response = await server.executeOperation(
+                {
+                    query: `{ sorGetSwapPaths(${QUOTE_ARGS}) { returnAmount } }`,
+                    http: { method: 'POST', headers: new HeaderMap(), search: '', body: {} },
+                },
+                { contextValue: { req: {} as ResolverContext['req'], res } },
+            );
+            if (response.body.kind !== 'single') throw new Error('Expected single result');
+            return { headers: response.http.headers, ...response.body.singleResult };
+        };
+
+        const res1 = makeMockRes();
+        const res2 = makeMockRes();
+        const res3 = makeMockRes();
+
+        // Client 1 becomes leader; Clients 2 and 3 wait on the same in-flight promise
+        const req1 = runWithRes(res1);
+        await firstEntered;
+        const req2 = runWithRes(res2);
+        const req3 = runWithRes(res3);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(sorGetSwapPaths).toHaveBeenCalledTimes(1);
+
+        // Client 1 disconnects prematurely -> edge settles leader as aborted so Client 2 retries and Client 3 joins it
+        res1.emit('close');
+
+        const [out1, out2, out3] = await Promise.all([req1, req2, req3]);
+        expect(out1.errors?.[0]?.message).toBe('SOR Request aborted: The operation was cancelled.');
+        expect(out2.errors).toBeUndefined();
+        expect(out2.data).toEqual({ sorGetSwapPaths: { returnAmount: '1.5' } });
+        expect(out3.errors).toBeUndefined();
+        expect(out3.data).toEqual({ sorGetSwapPaths: { returnAmount: '1.5' } });
+        // Clients 2 & 3 deduplicated on the retry: only 1 retry ran (2 total calls)
+        expect(sorGetSwapPaths).toHaveBeenCalledTimes(2);
+        expect([out2.headers.get('x-cache'), out3.headers.get('x-cache')].sort()).toEqual(['HIT', 'MISS']);
+        expect(res1.listenerCount('close')).toBe(0);
+        expect(res2.listenerCount('close')).toBe(0);
+        expect(edge.getStats().inFlightRequests).toBe(0);
+
+        await server.stop();
+    });
+
+    it('skips cache writes when a disconnected leader finishes successfully after releasing its in-flight entry', async () => {
+        const edge = createApolloEdgePlugin({ SOR_INSTANCE: false })!;
+        let quoteCalls = 0;
+        let resolveOldPoolCount!: (count: number) => void;
+        let resolveFirstStarted!: () => void;
+        const firstStarted = new Promise<void>((resolve) => {
+            resolveFirstStarted = resolve;
+        });
+
+        const server = new ApolloServer<ResolverContext>({
+            typeDefs: schema,
+            resolvers: {
+                Query: {
+                    sorGetSwapPaths: () => {
+                        quoteCalls += 1;
+                        return { returnAmount: quoteCalls === 1 ? '11' : '22' };
+                    },
+                    poolGetPoolsCount: () => {
+                        if (quoteCalls === 1) {
+                            resolveFirstStarted();
+                            return new Promise<number>((resolve) => {
+                                resolveOldPoolCount = resolve;
+                            });
+                        }
+                        return 2;
+                    },
+                },
+            },
+            plugins: [edge.plugin],
+        });
+        await server.start();
+
+        const query = `{ sorGetSwapPaths(${QUOTE_ARGS}) { returnAmount } poolGetPoolsCount }`;
+        const makeMockRes = () =>
+            Object.assign(new EventEmitter(), {
+                writableFinished: false,
+                closed: false,
+                destroyed: false,
+            }) as unknown as ResolverContext['res'] & EventEmitter;
+
+        const runWithRes = async (res: ResolverContext['res']) => {
+            const response = await server.executeOperation(
+                { query, http: { method: 'POST', headers: new HeaderMap(), search: '', body: {} } },
+                { contextValue: { req: {} as ResolverContext['req'], res } },
+            );
+            if (response.body.kind !== 'single') throw new Error('Expected single result');
+            return { headers: response.http.headers, ...response.body.singleResult };
+        };
+
+        const res1 = makeMockRes();
+        const res2 = makeMockRes();
+
+        // Client 1 starts (quote 11 already resolved, poolGetPoolsCount still pending); Client 2 waits
+        const req1 = runWithRes(res1);
+        await firstStarted;
+        const req2 = runWithRes(res2);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        // Client 1 disconnects -> releases in-flight entry; Client 2 retries and caches quote 22
+        res1.emit('close');
+        const out2 = await req2;
+        expect(out2.errors).toBeUndefined();
+        expect(out2.data).toEqual({ sorGetSwapPaths: { returnAmount: '22' }, poolGetPoolsCount: 2 });
+        expect(out2.headers.get('x-cache')).toBe('MISS');
+
+        // Old disconnected leader finishes successfully with stale quote 11; must NOT overwrite cache
+        resolveOldPoolCount(1);
+        const out1 = await req1;
+        expect(out1.data).toEqual({ sorGetSwapPaths: { returnAmount: '11' }, poolGetPoolsCount: 1 });
+        expect(out1.headers.get('x-cache')).toBeUndefined();
+
+        // Next client must receive the retry's fresher quote 22 as a cache HIT
+        const out3 = await runWithRes(makeMockRes());
+        expect(out3.errors).toBeUndefined();
+        expect(out3.data).toEqual({ sorGetSwapPaths: { returnAmount: '22' }, poolGetPoolsCount: 2 });
+        expect(out3.headers.get('x-cache')).toBe('HIT');
+        expect(quoteCalls).toBe(2);
 
         await server.stop();
     });

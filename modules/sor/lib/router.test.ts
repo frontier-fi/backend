@@ -1,9 +1,11 @@
 import { Chain } from '@prisma/client';
 import { SwapKind, Token, TokenAmount } from '@frontier-fi/maths';
 import { parseEther } from 'viem';
+import { afterEach, vi } from 'vitest';
 
 import { Router } from './router';
 import { SOR } from './sor';
+import { SorAbortError, SorTraversalLimitError } from '../errors';
 import { PathGraph } from './pathGraph/pathGraph';
 import { BasePool } from './basePool';
 import { PathLocal, PathWithAmount } from './path';
@@ -2044,5 +2046,183 @@ describe('SOR deterministic property & brute-force optimality fuzzing', () => {
             prices,
         );
         expect(blockedBySharedBuffer).toBeNull();
+    });
+});
+
+describe('Router and SOR wall-clock deadline enforcement', () => {
+    const chainId = 11155111;
+    const tokenA = new Token(chainId, '0x00000000000000000000000000000000000000a1', 18, 'TKA');
+    const tokenB = new Token(chainId, '0x00000000000000000000000000000000000000b1', 18, 'TKB');
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    function createPrismaWeightedPool(address: `0x${string}`, t0: Token, t1: Token) {
+        return prismaPoolFactory.build({
+            id: address,
+            address,
+            chain: Chain.SEPOLIA,
+            type: 'WEIGHTED',
+            protocolVersion: 3,
+            tokens: [
+                prismaPoolTokenFactory.build({
+                    address: t0.address,
+                    index: 0,
+                    balance: '10000',
+                    weight: '0.5',
+                    priceRate: '1',
+                    token: poolTokenFactory.build({ address: t0.address, decimals: t0.decimals }),
+                }),
+                prismaPoolTokenFactory.build({
+                    address: t1.address,
+                    index: 1,
+                    balance: '10000',
+                    weight: '0.5',
+                    priceRate: '1',
+                    token: poolTokenFactory.build({ address: t1.address, decimals: t1.decimals }),
+                }),
+            ],
+            dynamicData: prismaPoolDynamicDataFactory.build({
+                swapFee: '0.003',
+                aggregateSwapFee: '0',
+                totalShares: '10000',
+                tokenPairsData: [
+                    {
+                        tokenA: t0.address,
+                        tokenB: t1.address,
+                        normalizedLiquidity: '5000000000000000000000',
+                        spotPrice: '1',
+                    },
+                ],
+            }),
+            liquidityManagement: {
+                disableUnbalancedLiquidity: true,
+                enableAddLiquidityCustom: false,
+                enableDonation: false,
+                enableRemoveLiquidityCustom: false,
+            },
+        });
+    }
+
+    it('throws SorAbortError with reason="timeout" from Router.getBestPaths when deadlineMs is exceeded', () => {
+        const router = new Router();
+        const pool1 = WeightedPoolV3.fromPrismaPool(
+            createPrismaWeightedPool('0x0000000000000000000000000000000000006001', tokenA, tokenB),
+        );
+        const pool2 = WeightedPoolV3.fromPrismaPool(
+            createPrismaWeightedPool('0x0000000000000000000000000000000000006002', tokenA, tokenB),
+        );
+        const candidatePaths = [
+            new PathLocal([tokenA, tokenB], [pool1], [false]),
+            new PathLocal([tokenA, tokenB], [pool2], [false]),
+        ];
+        const swapAmount = TokenAmount.fromRawAmount(tokenA, parseEther('100'));
+
+        // Already expired deadline
+        try {
+            router.getBestPaths(candidatePaths, SwapKind.GivenIn, swapAmount, 0n, undefined, performance.now() - 1);
+            expect.unreachable('Expected SorAbortError');
+        } catch (err) {
+            expect(err).toBeInstanceOf(SorAbortError);
+            expect((err as SorAbortError).reason).toBe('timeout');
+        }
+
+        // Expires mid-execution (after coarse quoting begins, during split/refinement loops)
+        let checks = 0;
+        vi.spyOn(performance, 'now').mockImplementation(() => {
+            checks += 1;
+            return checks > 10 ? 10_000 : 1_000;
+        });
+
+        expect(() => router.getBestPaths(candidatePaths, SwapKind.GivenIn, swapAmount, 0n, undefined, 5_000)).toThrow(
+            SorAbortError,
+        );
+        expect(checks).toBeGreaterThan(10);
+    });
+
+    it('throws SorAbortError from SOR.getPathsWithPools when deadlineMs expires during or right after getBestPaths', async () => {
+        const prismaPool1 = createPrismaWeightedPool('0x0000000000000000000000000000000000006011', tokenA, tokenB);
+        const prismaPool2 = createPrismaWeightedPool('0x0000000000000000000000000000000000006012', tokenA, tokenB);
+
+        // Expired at entry
+        await expect(
+            SOR.getPathsWithPools(
+                tokenA,
+                tokenB,
+                SwapKind.GivenIn,
+                parseEther('100'),
+                [prismaPool1, prismaPool2],
+                [],
+                3,
+                new Map(),
+                undefined,
+                undefined,
+                performance.now() - 1,
+            ),
+        ).rejects.toThrow(SorAbortError);
+
+        // Expires right as router.getBestPaths finishes (before returning bestPaths)
+        let nowMs = 1_000;
+        vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+        const originalGetBestPaths = Router.prototype.getBestPaths;
+        vi.spyOn(Router.prototype, 'getBestPaths').mockImplementation(function (this: Router, ...args) {
+            const result = originalGetBestPaths.apply(this, args);
+            nowMs = 10_000;
+            return result;
+        });
+
+        await expect(
+            SOR.getPathsWithPools(
+                tokenA,
+                tokenB,
+                SwapKind.GivenIn,
+                parseEther('100'),
+                [prismaPool1, prismaPool2],
+                [],
+                3,
+                new Map(),
+                undefined,
+                undefined,
+                5_000,
+            ),
+        ).rejects.toThrow(SorAbortError);
+    });
+
+    it('throws SorTraversalLimitError from SOR.getPathsWithPools when search budget is exhausted without a viable route', async () => {
+        const prismaPool1 = createPrismaWeightedPool('0x0000000000000000000000000000000000006021', tokenA, tokenB);
+
+        // 1. Direct SorTraversalLimitError from candidate search propagates instead of returning null
+        vi.spyOn(Router.prototype, 'getCandidatePaths').mockImplementation(() => {
+            throw new SorTraversalLimitError();
+        });
+
+        await expect(
+            SOR.getPathsWithPools(tokenA, tokenB, SwapKind.GivenIn, parseEther('100'), [prismaPool1], [], 3, new Map()),
+        ).rejects.toThrow(SorTraversalLimitError);
+
+        vi.restoreAllMocks();
+
+        // 2. Truncated candidate search whose candidates all fail getBestPaths still throws SorTraversalLimitError
+        const pool1 = WeightedPoolV3.fromPrismaPool(prismaPool1);
+        vi.spyOn(Router.prototype, 'getCandidatePaths').mockReturnValue([
+            new PathLocal([tokenA, tokenB], [pool1], [false]),
+        ]);
+        vi.spyOn(Router.prototype, 'wasLastSearchTruncated', 'get').mockReturnValue(true);
+        vi.spyOn(Router.prototype, 'getBestPaths').mockReturnValue(null);
+
+        await expect(
+            SOR.getPathsWithPools(
+                tokenA,
+                tokenB,
+                SwapKind.GivenIn,
+                parseEther('100'),
+                [prismaPool1],
+                [],
+                3,
+                new Map(),
+                { graphTraversalConfig: { minSwapAmountRatio: 0 } },
+            ),
+        ).rejects.toThrow(SorTraversalLimitError);
     });
 });

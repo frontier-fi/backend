@@ -48,7 +48,7 @@ describe('ContentController', () => {
         vi.clearAllMocks();
     });
 
-    it('syncs tokenlist before CoinGecko IDs and still succeeds when CoinGecko ID sync fails', async () => {
+    it('syncs token overrides before CoinGecko IDs and still succeeds when CoinGecko ID sync fails', async () => {
         const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
         mockSyncCoingeckoIds.mockRejectedValueOnce(new Error('429 Too Many Requests'));
 

@@ -4,12 +4,17 @@ import { PathGraphTraversalConfig } from './pathGraph/pathGraphTypes';
 import { BasePool } from './basePool';
 import { PathLocal, PathWithAmount } from './path';
 import { formatUnits, parseEther } from 'viem';
+import { checkSorAbort } from '../errors';
 
 export class Router {
     private readonly pathGraph: PathGraph;
 
     constructor() {
         this.pathGraph = new PathGraph();
+    }
+
+    public get wasLastSearchTruncated(): boolean {
+        return this.pathGraph.wasLastSearchTruncated;
     }
 
     public getCandidatePaths(
@@ -23,7 +28,11 @@ export class Router {
         graphTraversalConfig?: Partial<PathGraphTraversalConfig>,
         signal?: AbortSignal,
         rebuildGraph = true,
+        deadlineMs?: number,
     ): PathLocal[] {
+        const effectiveDeadlineMs = deadlineMs ?? graphTraversalConfig?.deadlineMs;
+        checkSorAbort(signal, effectiveDeadlineMs);
+
         if (rebuildGraph) {
             const minSwapAmountRatio = graphTraversalConfig?.minSwapAmountRatio ?? 0.1;
             // Compute USD threshold if prices provided
@@ -38,6 +47,8 @@ export class Router {
                 swapKind,
                 tokenPrices,
                 minLimitThresholdUSD,
+                signal,
+                deadlineMs: effectiveDeadlineMs,
             });
         }
 
@@ -48,6 +59,7 @@ export class Router {
             swapKind,
             graphTraversalConfig,
             signal,
+            deadlineMs: effectiveDeadlineMs,
         });
 
         return candidatePaths;
@@ -58,7 +70,11 @@ export class Router {
         swapKind: SwapKind,
         swapAmount: TokenAmount,
         minSplitBenefitBps = 0n,
+        signal?: AbortSignal,
+        deadlineMs?: number,
     ): PathWithAmount[] | null {
+        checkSorAbort(signal, deadlineMs);
+
         if (paths.length === 0) {
             throw new Error('No potential swap paths provided');
         }
@@ -83,6 +99,7 @@ export class Router {
                 return;
             }
             paths.forEach((path) => {
+                checkSorAbort(signal, deadlineMs);
                 if (capacityExceededPaths.has(path)) {
                     return;
                 }
@@ -164,11 +181,13 @@ export class Router {
         if (quotePaths75.length > 0 && quotePaths25.length > 0) {
             // select first valid 25/75 pair anchored on the best 75% path
             for (const path75 of quotePaths75) {
+                checkSorAbort(signal, deadlineMs);
                 let paired = false;
                 for (const path25 of quotePaths25) {
                     if (!this.canSplitPaths(path75, path25)) {
                         continue;
                     }
+                    checkSorAbort(signal, deadlineMs);
                     try {
                         splitPaths.push(this.splitPaths(swapAmount, path25, path75)); // 25/75
                         recordSplitPair(path25, path75);
@@ -185,6 +204,7 @@ export class Router {
 
             // also try anchoring on the best 25% path paired with a compatible 75% path
             for (const path25 of quotePaths25) {
+                checkSorAbort(signal, deadlineMs);
                 let paired = false;
                 for (const path75 of quotePaths75) {
                     if (!this.canSplitPaths(path25, path75)) {
@@ -194,6 +214,7 @@ export class Router {
                         paired = true;
                         break;
                     }
+                    checkSorAbort(signal, deadlineMs);
                     try {
                         splitPaths.push(this.splitPaths(swapAmount, path25, path75)); // 25/75
                         recordSplitPair(path25, path75);
@@ -211,11 +232,13 @@ export class Router {
 
         if (quotePaths50.length > 1) {
             for (let i = 0; i < quotePaths50.length; i++) {
+                checkSorAbort(signal, deadlineMs);
                 let paired = false;
                 for (let j = i + 1; j < quotePaths50.length; j++) {
                     if (!this.canSplitPaths(quotePaths50[i], quotePaths50[j])) {
                         continue;
                     }
+                    checkSorAbort(signal, deadlineMs);
                     try {
                         splitPaths.push(this.splitPaths(swapAmount, quotePaths50[i], quotePaths50[j])); // 50/50
                         recordSplitPair(quotePaths50[i], quotePaths50[j]);
@@ -246,6 +269,7 @@ export class Router {
         }
         if (capacityExceededPaths.size > 0 && partnerCandidates.length > 0) {
             for (const cappedPath of capacityExceededPaths) {
+                checkSorAbort(signal, deadlineMs);
                 const clampedRaw = this.getBufferConstrainedMaxSwapAmount(cappedPath, swapKind, swapAmount.amount);
                 if (clampedRaw === null) {
                     continue;
@@ -255,6 +279,7 @@ export class Router {
                     if (!this.canSplitPaths(cappedPath, partner)) {
                         continue;
                     }
+                    checkSorAbort(signal, deadlineMs);
                     try {
                         splitPaths.push(this.splitPathsAtAmount(swapAmount, cappedPath, partner, clampedAmount));
                         recordSplitPair(cappedPath, partner, clampedAmount.amount);
@@ -285,6 +310,7 @@ export class Router {
             const refinementRatios = [0.1, 0.15, 0.2, 0.3, 0.35, 0.4, 0.6, 0.65, 0.7, 0.8, 0.85, 0.9];
             for (const { pathUp: pathUpLocal, pathDown: pathDownLocal, maxAmountUp } of splitCandidatePairs) {
                 for (const ratio of refinementRatios) {
+                    checkSorAbort(signal, deadlineMs);
                     const refinedAmountUp = swapAmount.mulDownFixed(parseEther(String(ratio)));
                     if (maxAmountUp !== undefined && refinedAmountUp.amount >= maxAmountUp) {
                         continue;
@@ -301,7 +327,7 @@ export class Router {
         }
 
         if (splitPaths.length === 0) {
-            const multiPathSplit = this.tryMultiPathCapacitySplit(paths, swapKind, swapAmount, 4);
+            const multiPathSplit = this.tryMultiPathCapacitySplit(paths, swapKind, swapAmount, 4, signal, deadlineMs);
             if (multiPathSplit) {
                 return multiPathSplit;
             }
@@ -331,6 +357,8 @@ export class Router {
                 }
             }
         }
+
+        checkSorAbort(signal, deadlineMs);
 
         return bestSplitPaths;
     }
@@ -506,7 +534,11 @@ export class Router {
         swapKind: SwapKind,
         swapAmount: TokenAmount,
         maxLegs = 4,
+        signal?: AbortSignal,
+        deadlineMs?: number,
     ): PathWithAmount[] | null {
+        checkSorAbort(signal, deadlineMs);
+
         if (paths.length < 2 || swapAmount.amount <= 0n || maxLegs < 2) {
             return null;
         }
@@ -515,6 +547,7 @@ export class Router {
         const ranked: Array<{ path: PathLocal; initialCap: bigint; swapRef: bigint; calcRef: bigint }> = [];
 
         for (const path of paths) {
+            checkSorAbort(signal, deadlineMs);
             const identityPools = new Map(path.pools.map((pool) => [pool.id, pool]));
             const initialCap = this.getPathMaxSafeAmount(path, identityPools, swapKind, swapAmount.amount);
             if (initialCap === null || initialCap <= 0n) {
@@ -576,6 +609,7 @@ export class Router {
         const maxAnchorStarts = Math.min(4, ranked.length);
 
         for (let startIdx = 0; startIdx < maxAnchorStarts; startIdx++) {
+            checkSorAbort(signal, deadlineMs);
             const order = [startIdx];
             for (let idx = 0; idx < ranked.length; idx++) {
                 if (idx !== startIdx) {
@@ -588,6 +622,7 @@ export class Router {
             let runningCap = 0n;
 
             for (const idx of order) {
+                checkSorAbort(signal, deadlineMs);
                 if (selected.length >= maxLegs) {
                     break;
                 }
@@ -662,6 +697,7 @@ export class Router {
             allocGreedy[selected.length - 1] = remGreedy;
 
             for (const alloc of [allocProp, allocGreedy]) {
+                checkSorAbort(signal, deadlineMs);
                 if (alloc.reduce((acc, v) => acc + v, 0n) !== swapAmount.amount) {
                     continue;
                 }

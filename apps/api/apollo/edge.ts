@@ -257,6 +257,10 @@ export function coarseOverflowKey(clientKey: string): string {
     return clientKey;
 }
 
+function isResponseDisconnected(res: ResolverContext['res']): boolean {
+    return Boolean(res && (res.closed || res.destroyed) && !res.writableFinished);
+}
+
 interface CacheEntry {
     data: Record<string, unknown>;
     freshUntil: number;
@@ -461,9 +465,15 @@ export function createApolloEdgePlugin(
                       resolve: (outcome: InFlightOutcome) => void;
                   }
                 | undefined;
+            let cleanupLeaderDisconnect: (() => void) | undefined;
+            let leaderDisconnected = false;
             let servedFromPlugin = false;
 
             const settleLeader = (outcome: InFlightOutcome) => {
+                if (cleanupLeaderDisconnect) {
+                    cleanupLeaderDisconnect();
+                    cleanupLeaderDisconnect = undefined;
+                }
                 if (!inFlightLeader) {
                     return;
                 }
@@ -536,6 +546,7 @@ export function createApolloEdgePlugin(
                                 entry.revalidating = true;
                                 const bgContext: ResolverContext = {
                                     ...requestContext.contextValue,
+                                    res: undefined,
                                     skipResponseCache: false,
                                 };
                                 Promise.resolve()
@@ -622,6 +633,11 @@ export function createApolloEdgePlugin(
                             continue;
                         }
 
+                        const res = requestContext.contextValue?.res;
+                        if (isResponseDisconnected(res)) {
+                            return null;
+                        }
+
                         let resolveLeader!: (outcome: InFlightOutcome) => void;
                         const leaderPromise = new Promise<InFlightOutcome>((resolve) => {
                             resolveLeader = resolve;
@@ -629,6 +645,20 @@ export function createApolloEdgePlugin(
                         inFlight.set(key, leaderPromise);
                         inFlightLeader = { key, promise: leaderPromise, resolve: resolveLeader };
                         cacheCandidate = { key, ...ttl };
+
+                        if (typeof res?.on === 'function') {
+                            const onClose = () => {
+                                if (!res.writableFinished) {
+                                    leaderDisconnected = true;
+                                    settleLeader({ kind: 'aborted' });
+                                }
+                            };
+                            res.on('close', onClose);
+                            cleanupLeaderDisconnect = () => {
+                                res.off?.('close', onClose);
+                            };
+                        }
+
                         return null;
                     }
 
@@ -638,7 +668,13 @@ export function createApolloEdgePlugin(
                 async willSendResponse(requestContext) {
                     let outcome: InFlightOutcome = { kind: 'aborted' };
                     try {
-                        if (servedFromPlugin || !cacheCandidate) {
+                        if (
+                            servedFromPlugin ||
+                            !cacheCandidate ||
+                            !inFlightLeader ||
+                            leaderDisconnected ||
+                            isResponseDisconnected(requestContext.contextValue?.res)
+                        ) {
                             return;
                         }
                         if (requestContext.response.body.kind !== 'single') {

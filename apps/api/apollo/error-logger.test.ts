@@ -7,7 +7,7 @@ import { schema } from '../gql/generated-schema-ast';
 import { resolvers } from '../gql/resolvers';
 import { ResolverContext } from '../gql/resolver-context';
 import { apolloProtection } from './armor';
-import { apolloErrorLoggerPlugin, formatApolloError } from './error-logger';
+import { apolloErrorLoggerPlugin, formatApolloError, REQUEST_ABORTED_ERROR_CODE } from './error-logger';
 
 describe('apolloErrorLoggerPlugin and formatApolloError', () => {
     afterEach(() => {
@@ -191,6 +191,27 @@ describe('apolloErrorLoggerPlugin and formatApolloError', () => {
         expect(poolCountSpy).not.toHaveBeenCalled();
         expect(eventFindManySpy).not.toHaveBeenCalled();
         expect(errorSpy).not.toHaveBeenCalled();
+
+        await server.stop();
+    });
+
+    it('skips logging REQUEST_ABORTED client disconnects while still masking them via formatApolloError', async () => {
+        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+
+        const server = createServer({
+            poolGetPoolsCount: () => {
+                throw new GraphQLError('SOR Request aborted: The operation was cancelled.', {
+                    extensions: { code: REQUEST_ABORTED_ERROR_CODE },
+                });
+            },
+        });
+        await server.start();
+
+        const result = await execute(server, { query: '{ poolGetPoolsCount }' });
+
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(result.errors?.[0]?.message).toBe('Internal server error');
+        expect(result.errors?.[0]?.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
 
         await server.stop();
     });

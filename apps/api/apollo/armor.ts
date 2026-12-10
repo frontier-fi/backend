@@ -9,6 +9,17 @@ import { GraphQLError, OperationTypeNode, ValidationRule } from 'graphql';
 export const MAX_TOKENS = 1_000;
 
 /**
+ * Additional token budget for the internal SOR instance so queries accepted at `MAX_TOKENS`
+ * by the public API still parse after `sorProxyRequest` adds the `SorProxy` header and
+ * generated variable declarations.
+ */
+export const SOR_PROXY_TOKEN_OVERHEAD = 100;
+
+export function maxTokensForServer(settings?: { SOR_INSTANCE?: boolean }): number {
+    return settings?.SOR_INSTANCE ? MAX_TOKENS + SOR_PROXY_TOKEN_OVERHEAD : MAX_TOKENS;
+}
+
+/**
  * Rejects non-query operations during validation so Apollo returns 400 GRAPHQL_VALIDATION_FAILED
  * instead of reaching execution and surfacing an INTERNAL_SERVER_ERROR on a query-only schema.
  */
@@ -39,11 +50,11 @@ const armor = new ApolloArmor({
 });
 
 /** Apollo Server options that apply the limits. Also turns off batching and stack traces in errors. */
-export function apolloProtection() {
+export function apolloProtection(settings?: { SOR_INSTANCE?: boolean }) {
     const protection = armor.protect();
     return {
         ...protection,
         validationRules: [...(protection.validationRules ?? []), readOnlyOperationsRule],
-        parseOptions: { maxTokens: MAX_TOKENS },
+        parseOptions: { maxTokens: maxTokensForServer(settings) },
     };
 }
