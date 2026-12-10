@@ -18,8 +18,7 @@ export default <NetworkData>{
         address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
         symbol: 'ETH',
         name: 'Ether',
-        logoURI:
-            'https://raw.githubusercontent.com/frontier-fi/tokenlists/main/src/assets/images/tokens/0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png',
+        logoURI: 'https://coin-images.coingecko.com/coins/images/279/large/ethereum.png',
     },
     weth: {
         address: '0x4200000000000000000000000000000000000006',
