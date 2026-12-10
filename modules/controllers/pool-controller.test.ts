@@ -31,7 +31,7 @@ const {
     subgraphHead,
 } = vi.hoisted(() => {
     const rpcHead = 1_000_000;
-    const subgraphHead = rpcHead - 100;
+    const subgraphHead = rpcHead - 400;
     return {
         mockPoolFindMany: vi.fn(),
         mockGetLastSyncedBlock: vi.fn(),

@@ -4,7 +4,7 @@ import { zeroAddress } from 'viem';
 import _ from 'lodash';
 import { balancesToDb } from './balances-to-db';
 import { getLastSyncedBlock } from '../../../../actions/last-synced-block';
-import { BALANCES_SYNC_BLOCKS_MARGIN } from '../../../../../config';
+import config, { BALANCES_SYNC_BLOCKS_MARGIN } from '../../../../../config';
 import { UserBalancesSubgraphClient } from '../../../../sources/subgraphs/types';
 import { getViemClient } from '../../../../sources/viem-client';
 import { logger } from '../../../../common/logger';
@@ -31,16 +31,16 @@ export const syncBptBalancesFromSubgraph = async (
     // endBlock is the latest synced block on the subgraph
     const endBlock = await subgraphClient.lastSyncedBlock();
 
-    // Only enforce the 60-block lag threshold for incremental category syncs (which fall back to RPC);
+    // Only enforce the per-chain lag threshold for incremental category syncs (which fall back to RPC);
     // initial pool backfills from addPoolsV3 pass syncCategory = undefined and must not abort after pool insert.
     if (syncCategory) {
         const viemClient = getViemClient(chain);
         const latestBlock = await viemClient.getBlockNumber();
-        if (Number(latestBlock) - endBlock > 60) {
+        const acceptableLag = config[chain]?.acceptableSGLag ?? 60;
+        const lag = Number(latestBlock) - endBlock;
+        if (lag > acceptableLag) {
             throw new Error(
-                `syncBptBalancesFromSubgraph ${syncCategory} on ${chain} subgraph lagging behind by ${
-                    Number(latestBlock) - endBlock
-                } blocks`,
+                `syncBptBalancesFromSubgraph ${syncCategory} on ${chain} subgraph lagging behind by ${lag} blocks (acceptable: ${acceptableLag})`,
             );
         }
     }
