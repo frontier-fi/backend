@@ -1,4 +1,4 @@
-import { Chain, PrismaPoolType } from '@prisma/client';
+import { Chain, Prisma, PrismaPoolType } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PoolAPRData } from '../../types';
 
@@ -9,7 +9,7 @@ vi.mock('../../../../prisma/prisma-client', () => ({
 }));
 
 import { prisma } from '../../../../prisma/prisma-client';
-import { SwapFeeAprHandler } from './swap-fee-apr-handler';
+import { MIN_TVL_FOR_SWAP_FEE_APR, SwapFeeAprHandler } from './swap-fee-apr-handler';
 
 const queryRaw = prisma.$queryRaw as unknown as ReturnType<typeof vi.fn>;
 
@@ -120,5 +120,69 @@ describe('SwapFeeAprHandler', () => {
         ]);
 
         expect(empty.find((item) => item.type === 'SWAP_FEE_24H')?.apr).toBe(0);
+    });
+
+    it('zeroes swap fee APR for dust-TVL pools below MIN_TVL_FOR_SWAP_FEE_APR and computes normally at or above the floor', async () => {
+        queryRaw.mockResolvedValue([
+            { poolId: 'drained-gyroe', dynamic_fees_24h: 0.9, fees_24h: 0.9 },
+            { poolId: 'just-below-floor', dynamic_fees_24h: 1, fees_24h: 1 },
+            { poolId: 'at-floor', dynamic_fees_24h: 0, fees_24h: 1 },
+        ]);
+
+        const items = await new SwapFeeAprHandler().calculateAprForPools([
+            pool({
+                id: 'drained-gyroe',
+                chain: Chain.BASE,
+                type: PrismaPoolType.GYROE,
+                protocolVersion: 3,
+                dynamicData: {
+                    totalLiquidity: 5e-7,
+                    protocolSwapFee: '0',
+                    protocolYieldFee: '0',
+                    aggregateSwapFee: '0.5',
+                    isInRecoveryMode: false,
+                },
+            }),
+            pool({
+                id: 'just-below-floor',
+                chain: Chain.BASE,
+                dynamicData: {
+                    totalLiquidity: MIN_TVL_FOR_SWAP_FEE_APR - 0.01,
+                    protocolSwapFee: '0',
+                    protocolYieldFee: '0',
+                    aggregateSwapFee: '0',
+                    isInRecoveryMode: false,
+                },
+            }),
+            pool({
+                id: 'at-floor',
+                chain: Chain.BASE,
+                dynamicData: {
+                    totalLiquidity: MIN_TVL_FOR_SWAP_FEE_APR,
+                    protocolSwapFee: '0',
+                    protocolYieldFee: '0',
+                    aggregateSwapFee: '0',
+                    isInRecoveryMode: false,
+                },
+            }),
+        ]);
+
+        expect(items.find((item) => item.poolId === 'drained-gyroe' && item.type === 'SWAP_FEE_24H')?.apr).toBe(0);
+        expect(items.find((item) => item.poolId === 'drained-gyroe' && item.type === 'DYNAMIC_SWAP_FEE_24H')?.apr).toBe(
+            0,
+        );
+        expect(items.find((item) => item.poolId === 'just-below-floor' && item.type === 'SWAP_FEE_24H')?.apr).toBe(0);
+        expect(items.find((item) => item.poolId === 'at-floor' && item.type === 'SWAP_FEE_24H')?.apr).toBeCloseTo(3.65);
+    });
+
+    it('handles PostgreSQL Prisma.Decimal fee sums, null dynamic fees, and empty pool inputs', async () => {
+        expect(await new SwapFeeAprHandler().calculateAprForPools([])).toEqual([]);
+        expect(queryRaw).not.toHaveBeenCalled();
+
+        queryRaw.mockResolvedValue([{ poolId: 'pool', dynamic_fees_24h: null, fees_24h: new Prisma.Decimal('10') }]);
+
+        const items = await new SwapFeeAprHandler().calculateAprForPools([pool()]);
+        expect(items.find((item) => item.type === 'SWAP_FEE_24H')?.apr).toBeCloseTo(0.9);
+        expect(items.find((item) => item.type === 'DYNAMIC_SWAP_FEE_24H')?.apr).toBe(0);
     });
 });

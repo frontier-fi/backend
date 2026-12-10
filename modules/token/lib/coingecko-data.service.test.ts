@@ -48,7 +48,7 @@ describe('CoingeckoDataService.syncCoingeckoIds', () => {
         vi.restoreAllMocks();
     });
 
-    it('queries only non-BPT, non-excluded tokens missing coingeckoTokenId and skips no-op updates when unmatched', async () => {
+    it('queries only non-BPT, non-ERC4626, non-excluded tokens missing coingeckoTokenId and skips no-op updates when unmatched', async () => {
         const fetchSpy = vi.fn(async () => ({
             ok: true,
             status: 200,
@@ -68,7 +68,7 @@ describe('CoingeckoDataService.syncCoingeckoIds', () => {
                 chain: { in: [Chain.BASE, Chain.MAINNET, Chain.MONAD] },
                 coingeckoTokenId: null,
                 excludedFromCoingecko: false,
-                types: { none: { type: 'BPT' } },
+                types: { none: { type: { in: ['BPT', 'ERC4626'] } } },
             },
             select: {
                 address: true,
@@ -213,7 +213,7 @@ describe('CoingeckoDataService.syncCoingeckoIds', () => {
                 address: { in: ['0xba100000625a3754423978a60c9317c58a424e3d'] },
                 coingeckoTokenId: null,
                 excludedFromCoingecko: false,
-                types: { none: { type: 'BPT' } },
+                types: { none: { type: { in: ['BPT', 'ERC4626'] } } },
             },
             select: {
                 address: true,

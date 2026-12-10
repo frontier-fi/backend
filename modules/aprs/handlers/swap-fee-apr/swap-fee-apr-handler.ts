@@ -29,6 +29,8 @@ const query = (chain: Chain, timestamp: number) => Prisma.sql`
 `;
 
 const MAX_DB_INT = 0x1fff_ffff_fff_fff;
+// Ignore dust/drained pools whose tiny TVL turns small 24h swap fees into astronomical APRs.
+export const MIN_TVL_FOR_SWAP_FEE_APR = 100;
 
 export class SwapFeeAprHandler implements AprHandler {
     public getAprServiceName(): string {
@@ -42,6 +44,10 @@ export class SwapFeeAprHandler implements AprHandler {
     public async calculateAprForPools(
         pools: PoolAPRData[],
     ): Promise<Omit<PrismaPoolAprItem, 'createdAt' | 'updatedAt'>[]> {
+        if (pools.length === 0) {
+            return [];
+        }
+
         const chain = pools[0].chain;
         const yesterday = daysAgo(1);
 
@@ -118,12 +124,19 @@ export class SwapFeeAprHandler implements AprHandler {
 
 const swapFeeCalculation = (totalLiquidity: number, swapFees: number, protocolFee: number) => {
     let apr_24h = 0;
+    const fees = Number(swapFees);
 
-    if (totalLiquidity > 0 && swapFees) {
-        apr_24h = ((swapFees * 365) / totalLiquidity) * (1 - protocolFee);
+    if (
+        Number.isFinite(totalLiquidity) &&
+        totalLiquidity >= MIN_TVL_FOR_SWAP_FEE_APR &&
+        Number.isFinite(fees) &&
+        fees > 0
+    ) {
+        const effectiveProtocolFee = Number.isFinite(protocolFee) ? Math.min(Math.max(protocolFee, 0), 1) : 0;
+        apr_24h = ((fees * 365) / totalLiquidity) * (1 - effectiveProtocolFee);
     }
 
-    if (apr_24h > MAX_DB_INT) {
+    if (!Number.isFinite(apr_24h) || apr_24h > MAX_DB_INT) {
         apr_24h = 0;
     }
 

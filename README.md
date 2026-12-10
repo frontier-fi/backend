@@ -80,21 +80,21 @@ A quote for swapping 1 WETH to USDC:
 
 ## Token prices
 
-A token is only priced once it is in the token list, [frontier-fi/tokenlists](https://github.com/frontier-fi/tokenlists) (`generated/balancer.tokenlist.json`).
+Tokens are discovered automatically from on-chain pools (and any pre-seeded entries in [frontier-fi/metadata](https://github.com/frontier-fi/metadata) `tokens/overrides.json`). CoinGecko IDs and logos are discovered automatically for standard ERC20 tokens on mainnet chains, while ERC4626 vaults are excluded from CoinGecko by default so they price from their underlying asset.
 
 Price handlers run in this order, and the first one that can price a token wins:
 
-1. ERC4626: the underlying token's price times the vault's rate
-2. CoinGecko, using the token's CoinGecko id
+1. CoinGecko, using the token's CoinGecko id (for non-ERC4626 tokens, or ERC4626 tokens with an explicit `coingeckoId` override)
+2. ERC4626: the underlying token's price times the vault's rate
 3. BPT: pool liquidity divided by total shares
 4. Swaps: inferred from a swap against a token that already has a price
 5. Fallback: keeps the last known price
 
-Sepolia tokens are not on CoinGecko under their own address. An override in the token list's `src/tokenlists/balancer/overwrites.ts` can point one at a mainnet id with `extensions: { coingeckoId: 'ethereum' }`, or drop a wrong feed with `coingeckoId: null`.
+Sepolia tokens (and bridged tokens missing from CoinGecko's platform map) can be pinned to a CoinGecko id in `frontier-fi/metadata` (`tokens/overrides.json`) via `"coingeckoId": "ethereum"`, or excluded from a bad feed via `"coingeckoId": null`.
 
 ## Content sources
 
-The token list, the token blocklist, rate-provider and ERC4626 reviews, featured pools, tags and the ERC4626 buffer blocklist come from frontier-fi forks of the Balancer repositories. They are listed in `config/content-sources.ts`.
+Token overrides and icons, the token blocklist, rate-provider and ERC4626 reviews, featured pools, tags, aggregators, and the ERC4626 buffer blocklist come from `frontier-fi/metadata` and `frontier-fi/code-review`. They are listed in `config/content-sources.ts`.
 
 # Development
 

@@ -248,7 +248,7 @@ export class PoolAggregatorLoader {
 
         // Get rateproviderdata data
         const rateproviderDataMap = Object.fromEntries(
-            rateProviderData.map((data) => [`${data.chain}-${data.rateProviderAddress}`, data]),
+            rateProviderData.map((data) => [`${data.chain}-${data.rateProviderAddress.toLowerCase()}`, data]),
         );
 
         const gqlPools = pools.map((pool) =>
@@ -263,13 +263,13 @@ export class PoolAggregatorLoader {
                 }
             }
 
-            // filter out pools that have a rateprovider without or unsafe rateprovider info
+            // filter out pools that have a rateprovider without a reviewed safe verdict
             if (
                 mappedPool.poolTokens.some(
                     (token) =>
                         token.priceRateProvider &&
                         token.priceRateProvider !== zeroAddress &&
-                        token.priceRateProviderData?.summary !== 'safe',
+                        (!token.priceRateProviderData?.reviewed || token.priceRateProviderData.summary !== 'safe'),
                 )
             ) {
                 continue;
@@ -376,7 +376,7 @@ export class PoolAggregatorLoader {
                 const erc4626Review = erc4626ReviewMap[`${token.chain}-${token.address}`];
                 const hasRateProvider = Boolean(token.priceRateProvider && token.priceRateProvider !== zeroAddress);
                 const rateProviderData = hasRateProvider
-                    ? rateproviderDataMap[`${token.chain}-${token.priceRateProvider}`]
+                    ? rateproviderDataMap[`${token.chain}-${token.priceRateProvider!.toLowerCase()}`]
                     : undefined;
                 const types = token.token.types?.map((t) => t.type) || [];
                 const isBufferBlocked = token.token.isBufferAllowed === false || underlyingTypes.includes('BLOCKED_V3');

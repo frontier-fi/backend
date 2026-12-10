@@ -864,4 +864,272 @@ describe('PoolGqlLoaderService', () => {
         const pools = await aggregatorLoader.aggregatorPools({ where: { chainIn: [Chain.SEPOLIA] } });
         expect(pools.map((p) => p.id)).toEqual(['0xclean-pool']);
     });
+
+    describe('reviewedOnly filtering', () => {
+        it('filters reviewedOnly pools in Prisma before pagination and in getPoolsCount using reviewed safe providers scoped per chain', async () => {
+            const safeBaseProvider = '0x7508973423Ee612fFB9C5A29b552d14335A8498f';
+            const safeMonadProvider = '0xD44eE0eEb93Db6bCc2EAB1a726aD9932c58c0D8D';
+            const providerSpy = vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([
+                { chain: Chain.BASE, rateProviderAddress: safeBaseProvider },
+                { chain: Chain.MONAD, rateProviderAddress: safeMonadProvider },
+            ] as any);
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+            const countSpy = vi.spyOn(prisma.prismaPool, 'count').mockResolvedValue(42);
+
+            const args = {
+                first: 20,
+                skip: 40,
+                where: { chainIn: [Chain.BASE, Chain.MONAD], reviewedOnly: true },
+            };
+
+            await loader.getPools(structuredClone(args));
+            expect(await loader.getPoolsCount(structuredClone(args))).toBe(42);
+
+            expect(providerSpy).toHaveBeenCalledTimes(2);
+            for (const [providerArgs] of providerSpy.mock.calls) {
+                expect(providerArgs).toEqual({
+                    where: {
+                        chain: { in: [Chain.BASE, Chain.MONAD], notIn: undefined },
+                        reviewed: true,
+                        summary: 'safe',
+                    },
+                    select: {
+                        chain: true,
+                        rateProviderAddress: true,
+                    },
+                });
+            }
+
+            const expectedSafeTokenCondition = {
+                OR: [
+                    { priceRateProvider: null },
+                    { priceRateProvider: '' },
+                    {
+                        priceRateProvider: {
+                            equals: '0x0000000000000000000000000000000000000000',
+                            mode: 'insensitive',
+                        },
+                    },
+                    {
+                        chain: Chain.BASE,
+                        priceRateProvider: { in: [safeBaseProvider.toLowerCase()], mode: 'insensitive' },
+                    },
+                    {
+                        chain: Chain.MONAD,
+                        priceRateProvider: { in: [safeMonadProvider.toLowerCase()], mode: 'insensitive' },
+                    },
+                ],
+            };
+            const expectedReviewedOnlyClause = {
+                tokens: {
+                    every: {
+                        AND: [
+                            expectedSafeTokenCondition,
+                            {
+                                OR: [
+                                    { nestedPoolId: null },
+                                    {
+                                        nestedPool: {
+                                            tokens: {
+                                                every: expectedSafeTokenCondition,
+                                            },
+                                        },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                },
+            };
+
+            expect(findManySpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    take: 20,
+                    skip: 40,
+                    where: expect.objectContaining({
+                        AND: [expectedReviewedOnlyClause],
+                    }),
+                }),
+            );
+            expect(countSpy).toHaveBeenCalledWith({
+                where: expect.objectContaining({
+                    AND: [expectedReviewedOnlyClause],
+                }),
+            });
+        });
+
+        it('still enforces reviewedOnly when userAddress and orderBy userbalanceUsd are requested and when no safe providers exist', async () => {
+            const providerSpy = vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+            const findManySpy = vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([]);
+
+            await loader.getPools({
+                first: 10,
+                skip: 0,
+                orderBy: 'userbalanceUsd',
+                where: {
+                    chainIn: [Chain.BASE],
+                    userAddress: '0x00000000000000000000000000000000000000aa',
+                    reviewedOnly: true,
+                },
+            });
+
+            expect(providerSpy).toHaveBeenCalledTimes(1);
+            const callWhere = findManySpy.mock.calls[0][0]?.where as { AND?: unknown[] };
+            expect(callWhere.AND).toEqual([
+                {
+                    tokens: {
+                        every: {
+                            AND: [
+                                {
+                                    OR: [
+                                        { priceRateProvider: null },
+                                        { priceRateProvider: '' },
+                                        {
+                                            priceRateProvider: {
+                                                equals: '0x0000000000000000000000000000000000000000',
+                                                mode: 'insensitive',
+                                            },
+                                        },
+                                    ],
+                                },
+                                {
+                                    OR: [
+                                        { nestedPoolId: null },
+                                        {
+                                            nestedPool: {
+                                                tokens: {
+                                                    every: {
+                                                        OR: [
+                                                            { priceRateProvider: null },
+                                                            { priceRateProvider: '' },
+                                                            {
+                                                                priceRateProvider: {
+                                                                    equals: '0x0000000000000000000000000000000000000000',
+                                                                    mode: 'insensitive',
+                                                                },
+                                                            },
+                                                        ],
+                                                    },
+                                                },
+                                            },
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                },
+            ]);
+        });
+
+        it('enforces reviewedOnly with reviewed = true and summary = safe inside textSearch SQL before LIMIT and in count SQL', async () => {
+            const queryRawSpy = vi
+                .spyOn(prisma, '$queryRaw')
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([{ count: 0n }]);
+            const providerSpy = vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+
+            const args = {
+                textSearch: 'weth',
+                first: 20,
+                skip: 0,
+                where: { chainIn: [Chain.BASE], reviewedOnly: true },
+            };
+
+            await loader.getPools(structuredClone(args));
+            expect(await loader.getPoolsCount(structuredClone(args))).toBe(0);
+
+            // Empty textSearch + count SQL should not trigger redundant Prisma rate-provider queries
+            expect(providerSpy).not.toHaveBeenCalled();
+
+            for (const [statement] of queryRawSpy.mock.calls) {
+                const sql = statement as unknown as { strings: string[]; values: unknown[] };
+                const text = sql.strings.join('?');
+                expect(text).toContain('"PrismaPoolToken"');
+                expect(text).toContain('"PrismaPriceRateProviderData"');
+                expect(text).toContain('prpd.reviewed = true');
+                expect(text).toContain("prpd.summary = 'safe'");
+                expect(text).toContain('pt."nestedPoolId" IS NOT NULL');
+                if (text.includes('LIMIT')) {
+                    expect(text.indexOf('"PrismaPriceRateProviderData"')).toBeLessThan(text.indexOf('LIMIT'));
+                }
+            }
+        });
+
+        it('rejects unreviewed providers even if summary is safe in PoolAggregatorLoader', async () => {
+            const aggregatorLoader = new PoolAggregatorLoader();
+            const provider = '0x0000000000000000000000000000000000000099';
+            vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([
+                {
+                    address: '0xok',
+                    chain: Chain.SEPOLIA,
+                    name: 'OK',
+                    symbol: 'OK',
+                    decimals: 18,
+                    isBufferAllowed: true,
+                    maxDeposit: '0',
+                    maxWithdraw: '0',
+                    underlyingTokenAddress: null,
+                } as any,
+            ]);
+            vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaErc4626ReviewData, 'findMany').mockResolvedValue([]);
+            vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([
+                {
+                    chain: Chain.SEPOLIA,
+                    rateProviderAddress: provider,
+                    reviewed: false,
+                    summary: 'safe',
+                    name: 'Unreviewed',
+                    reviewUrl: null,
+                    warnings: '',
+                    upgradableComponents: [],
+                } as any,
+            ]);
+            vi.spyOn(prisma.prismaPool, 'findMany').mockResolvedValue([
+                {
+                    id: '0xpool-unreviewed',
+                    address: '0xpool-unreviewed',
+                    chain: Chain.SEPOLIA,
+                    protocolVersion: 3,
+                    type: 'WEIGHTED',
+                    typeData: {},
+                    hook: null,
+                    liquidityManagement: null,
+                    dynamicData: {
+                        poolId: '0xpool-unreviewed',
+                        swapFee: '0.003',
+                        aggregateSwapFee: '0.5',
+                        aggregateYieldFee: '0.5',
+                        totalShares: '100',
+                        totalShares24hAgo: '100',
+                        totalLiquidity: 1000,
+                        totalLiquidity24hAgo: 1000,
+                        isInRecoveryMode: false,
+                        isPaused: false,
+                        swapEnabled: true,
+                    },
+                    tokens: [
+                        {
+                            id: '0xpool-unreviewed-0xok',
+                            poolId: '0xpool-unreviewed',
+                            chain: Chain.SEPOLIA,
+                            address: '0xok',
+                            index: 0,
+                            balance: '1000',
+                            balanceUSD: 1000,
+                            weight: '1',
+                            priceRate: '1',
+                            priceRateProvider: provider,
+                            exemptFromProtocolYieldFee: false,
+                            scalingFactor: '1',
+                        },
+                    ],
+                } as any,
+            ]);
+
+            const pools = await aggregatorLoader.aggregatorPools({ where: { chainIn: [Chain.SEPOLIA] } });
+            expect(pools).toEqual([]);
+        });
+    });
 });

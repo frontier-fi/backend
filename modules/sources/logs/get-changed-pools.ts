@@ -2,19 +2,26 @@ import { ViemClient } from '../types';
 import VaultV3 from '../contracts/abis/VaultV3';
 import { logger } from '../../common/logger';
 
-const events = VaultV3.filter(
-    (i) =>
-        i.type === 'event' &&
-        [
-            'PoolBalanceChanged',
-            'Swap',
-            'SwapFeePercentageChanged',
-            'PoolPausedStateChanged',
-            'PoolRecoveryModeStateChanged',
-            'AggregateSwapFeePercentageChanged',
-            'AggregateYieldFeePercentageChanged',
-        ].includes(i.name),
-);
+const WATCHED_EVENT_NAMES = new Set<string>([
+    'LiquidityAdded',
+    'LiquidityRemoved',
+    'Swap',
+    'SwapFeePercentageChanged',
+    'PoolPausedStateChanged',
+    'PoolRecoveryModeStateChanged',
+    'AggregateSwapFeePercentageChanged',
+    'AggregateYieldFeePercentageChanged',
+]);
+
+// VaultV3 combines the Vault and VaultExtension ABIs (which repeat event entries), so deduplicate by name.
+const seenEventNames = new Set<string>();
+const events = VaultV3.filter((i) => {
+    if (i.type !== 'event' || !WATCHED_EVENT_NAMES.has(i.name) || seenEventNames.has(i.name)) {
+        return false;
+    }
+    seenEventNames.add(i.name);
+    return true;
+});
 
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_RETRY_DELAY_MS = 500;
@@ -179,7 +186,7 @@ const classifyRpcError = (info: RpcErrorInfo): ErrorAction => {
 };
 
 /**
- * Extracts pool IDs from PoolBalanceChanged and Swap events changing the pool state.
+ * Extracts pool IDs from LiquidityAdded, LiquidityRemoved, Swap, and pool-state events.
  * Adaptively bisects block ranges on RPC range-limit / -32602 errors and retries
  * transient head-skew / small-range -32602 rejections with bounded backoff.
  *

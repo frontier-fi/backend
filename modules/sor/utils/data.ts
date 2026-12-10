@@ -110,6 +110,7 @@ export async function getBasePoolsFromDb(
             }
             return chain === 'SEPOLIA' || (pool.dynamicData?.totalLiquidity ?? 0) >= MIN_AUTO_POOL_LIQUIDITY;
         })
+        .filter((pool) => !pool.categories?.includes('BLACK_LISTED'))
         .filter((pool) => pool.protocolVersion === protocolVersion)
         .filter((pool) => !blockedAddresses.has(pool.address.toLowerCase()))
         .filter((pool) =>
@@ -148,6 +149,11 @@ async function getPools(chain: Chain): Promise<SORDbPool[]> {
         where: {
             chain,
             type,
+            NOT: {
+                categories: {
+                    has: 'BLACK_LISTED',
+                },
+            },
             dynamicData: {
                 totalSharesNum: { gt: 0.000000000001 },
                 swapEnabled: true,

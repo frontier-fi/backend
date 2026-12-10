@@ -173,7 +173,7 @@ describe('balancesToDb & syncBptBalancesFromSubgraph', () => {
         ).toThrow('Balances should be from the same chain');
     });
 
-    it('throws on >60 block subgraph lag only when syncCategory is provided, allowing initial pool backfill on lag', async () => {
+    it('enforces per-chain acceptableSGLag only when syncCategory is provided, allowing initial pool backfill on lag', async () => {
         const subgraphClient = {
             lastSyncedBlock: vi.fn().mockResolvedValue(100),
             getAllPoolSharesWithBalance: vi.fn().mockResolvedValue([
@@ -189,10 +189,33 @@ describe('balancesToDb & syncBptBalancesFromSubgraph', () => {
             ]),
         };
 
+        // Base acceptableSGLag is 300: 100-block lag stays on subgraph, 301-block lag falls back to RPC.
+        mockGetLastSyncedBlock.mockResolvedValue(90);
         mockGetBlockNumber.mockResolvedValue(200n);
+        const syncedWithinLag = await syncBptBalancesFromSubgraph(
+            ['0xpool1'],
+            subgraphClient,
+            Chain.BASE,
+            'BPT_BALANCES_V3',
+        );
+        expect(syncedWithinLag).toBe(10);
+        expect(subgraphClient.getAllPoolSharesWithBalance).toHaveBeenCalledTimes(1);
+
+        subgraphClient.getAllPoolSharesWithBalance.mockClear();
+        mockTransaction.mockClear();
+        mockExecuteRaw.mockClear();
+
+        mockGetBlockNumber.mockResolvedValue(401n);
         await expect(
             syncBptBalancesFromSubgraph(['0xpool1'], subgraphClient, Chain.BASE, 'BPT_BALANCES_V3'),
-        ).rejects.toThrow('subgraph lagging behind by 100 blocks');
+        ).rejects.toThrow('subgraph lagging behind by 301 blocks (acceptable: 300)');
+        expect(subgraphClient.getAllPoolSharesWithBalance).not.toHaveBeenCalled();
+
+        // Mainnet acceptableSGLag is 5: a 6-block lag trips the per-chain threshold.
+        mockGetBlockNumber.mockResolvedValue(106n);
+        await expect(
+            syncBptBalancesFromSubgraph(['0xpool1'], subgraphClient, Chain.MAINNET, 'BPT_BALANCES_V3'),
+        ).rejects.toThrow('subgraph lagging behind by 6 blocks (acceptable: 5)');
         expect(subgraphClient.getAllPoolSharesWithBalance).not.toHaveBeenCalled();
 
         // When syncCategory is undefined (initial backfill from addPoolsV3), lag must not abort backfill

@@ -3,21 +3,27 @@ import { Chain } from '@prisma/client';
 
 const {
     mockTokenFindMany,
+    mockTokenUpdate,
+    mockTokenUpdateMany,
     mockTokenUpsert,
     mockTokenTypeFindMany,
     mockTokenTypeCreateMany,
     mockTokenTypeDeleteMany,
     mockTransaction,
     mockSyncErc4626Tokens,
+    mockFetchErc20Headers,
     mockGetViemClient,
 } = vi.hoisted(() => ({
     mockTokenFindMany: vi.fn(),
+    mockTokenUpdate: vi.fn((args: unknown) => args),
+    mockTokenUpdateMany: vi.fn((args: unknown) => args),
     mockTokenUpsert: vi.fn((args: unknown) => args),
     mockTokenTypeFindMany: vi.fn(),
-    mockTokenTypeCreateMany: vi.fn(),
-    mockTokenTypeDeleteMany: vi.fn(),
+    mockTokenTypeCreateMany: vi.fn((args: unknown) => args),
+    mockTokenTypeDeleteMany: vi.fn((args: unknown) => args),
     mockTransaction: vi.fn(),
     mockSyncErc4626Tokens: vi.fn(),
+    mockFetchErc20Headers: vi.fn(),
     mockGetViemClient: vi.fn(() => ({})),
 }));
 
@@ -25,6 +31,8 @@ vi.mock('../../../prisma/prisma-client', () => ({
     prisma: {
         prismaToken: {
             findMany: mockTokenFindMany,
+            update: mockTokenUpdate,
+            updateMany: mockTokenUpdateMany,
             upsert: mockTokenUpsert,
         },
         prismaTokenType: {
@@ -40,11 +48,54 @@ vi.mock('../../actions/token/sync-erc4626-tokens', () => ({
     syncErc4626Tokens: mockSyncErc4626Tokens,
 }));
 
+vi.mock('../../sources/contracts', () => ({
+    fetchErc20Headers: mockFetchErc20Headers,
+}));
+
 vi.mock('../../sources/viem-client', () => ({
     getViemClient: mockGetViemClient,
 }));
 
-import { syncTokenContentData } from './sync-token-data';
+import { contentSources } from '../../../config/content-sources';
+import { resolveTokenLogoUri, syncTokenContentData } from './sync-token-data';
+
+function stubMetadataFetch(
+    overrides: Record<string, Record<string, unknown>>,
+    blocklist: Record<string, string[]> = {},
+) {
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+            if (url === contentSources.tokenOverrides) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: 'OK',
+                    json: async () => overrides,
+                };
+            }
+            if (url === contentSources.blockedTokens) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: 'OK',
+                    json: async () => blocklist,
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        }),
+    );
+}
+
+describe('resolveTokenLogoUri', () => {
+    it('resolves relative image filenames to metadata tokens/images and preserves https URLs', () => {
+        expect(resolveTokenLogoUri('0xabc.png')).toBe(`${contentSources.tokenImagesBaseUrl}/0xabc.png`);
+        expect(resolveTokenLogoUri('https://coin-images.coingecko.com/coins/images/1/large/x.png')).toBe(
+            'https://coin-images.coingecko.com/coins/images/1/large/x.png',
+        );
+        expect(resolveTokenLogoUri(undefined)).toBeUndefined();
+    });
+});
 
 describe('syncTokenContentData', () => {
     const existingAddress = '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238';
@@ -52,51 +103,58 @@ describe('syncTokenContentData', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async (url: string) => {
-                if (url.includes('tokenlist')) {
-                    return {
-                        ok: true,
-                        json: async () => ({
-                            name: 'Test List',
-                            timestamp: '2026-10-28T00:00:00Z',
-                            tokens: [
-                                {
-                                    chainId: 11155111,
-                                    address: existingAddress,
-                                    name: 'USDC',
-                                    symbol: 'USDC',
-                                    decimals: 6,
-                                    logoURI: '',
-                                },
-                                {
-                                    chainId: 11155111,
-                                    address: newAddress,
-                                    name: 'Static Aave Ethereum DAI',
-                                    symbol: 'stataEthDAI',
-                                    decimals: 18,
-                                    logoURI: '',
-                                },
-                            ],
-                        }),
-                    };
-                }
-                return {
-                    ok: true,
-                    json: async () => ({}),
-                };
-            }),
-        );
+        mockTokenFindMany.mockResolvedValue([]);
         mockTokenTypeFindMany.mockResolvedValue([]);
         mockTransaction.mockResolvedValue([]);
+        mockFetchErc20Headers.mockResolvedValue({});
     });
 
-    it('calls syncErc4626Tokens only for tokens not already in PrismaToken', async () => {
+    it('updates existing tokens sparsely and pre-creates missing override tokens via on-chain ERC20 headers + syncErc4626Tokens', async () => {
+        stubMetadataFetch({
+            '11155111': {
+                '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238': {
+                    coingeckoId: 'usd-coin',
+                },
+                '0xDE46e43F46ff74A23a65EBb0580cbe3dFE684a17': {
+                    logo: `${newAddress}.png`,
+                },
+            },
+        });
         mockTokenFindMany.mockResolvedValueOnce([{ address: existingAddress, chain: Chain.SEPOLIA }]);
+        mockFetchErc20Headers.mockResolvedValueOnce({
+            [newAddress]: {
+                name: 'Static Aave Ethereum DAI',
+                symbol: 'stataEthDAI',
+                decimals: 18,
+            },
+        });
 
         await syncTokenContentData([Chain.SEPOLIA]);
 
+        // Existing token is updated ONLY with specified override fields (does not clobber name/symbol/logoURI)
+        expect(mockTokenUpdate).toHaveBeenCalledWith({
+            where: { address_chain: { address: existingAddress, chain: Chain.SEPOLIA } },
+            data: {
+                coingeckoTokenId: 'usd-coin',
+                excludedFromCoingecko: false,
+            },
+        });
+
+        // Missing token is fetched on-chain, created, and passed to syncErc4626Tokens
+        expect(mockFetchErc20Headers).toHaveBeenCalledWith([newAddress], expect.anything());
+        expect(mockTokenUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { address_chain: { address: newAddress, chain: Chain.SEPOLIA } },
+                create: {
+                    address: newAddress,
+                    chain: Chain.SEPOLIA,
+                    name: 'Static Aave Ethereum DAI',
+                    symbol: 'stataEthDAI',
+                    decimals: 18,
+                    logoURI: `${contentSources.tokenImagesBaseUrl}/${newAddress}.png`,
+                },
+            }),
+        );
         expect(mockSyncErc4626Tokens).toHaveBeenCalledTimes(1);
         expect(mockSyncErc4626Tokens).toHaveBeenCalledWith(expect.anything(), Chain.SEPOLIA, [
             {
@@ -109,48 +167,21 @@ describe('syncTokenContentData', () => {
         ]);
     });
 
-    it('skips syncErc4626Tokens when all tokenlist tokens already exist in PrismaToken', async () => {
-        mockTokenFindMany.mockResolvedValueOnce([
-            { address: existingAddress, chain: Chain.SEPOLIA },
-            { address: newAddress, chain: Chain.SEPOLIA },
-        ]);
-
-        await syncTokenContentData([Chain.SEPOLIA]);
-
-        expect(mockSyncErc4626Tokens).not.toHaveBeenCalled();
-    });
-
-    it('falls back to nativeAssetId for configured WETH when tokenlist omits coingeckoId', async () => {
+    it('falls back to nativeAssetId for configured WETH on create when override omits coingeckoId', async () => {
         const configuredSepoliaWeth = '0xfff9976782d46cc05630d1f6ebab18b2324d6b14';
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async (url: string) => {
-                if (url.includes('tokenlist')) {
-                    return {
-                        ok: true,
-                        json: async () => ({
-                            name: 'Test List',
-                            timestamp: '2026-10-28T00:00:00Z',
-                            tokens: [
-                                {
-                                    chainId: 11155111,
-                                    address: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14',
-                                    name: 'Wrapped Ether',
-                                    symbol: 'WETH',
-                                    decimals: 18,
-                                    logoURI: '',
-                                },
-                            ],
-                        }),
-                    };
-                }
-                return {
-                    ok: true,
-                    json: async () => ({}),
-                };
-            }),
-        );
-        mockTokenFindMany.mockResolvedValueOnce([{ address: configuredSepoliaWeth, chain: Chain.SEPOLIA }]);
+        stubMetadataFetch({
+            '11155111': {
+                '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14': {},
+            },
+        });
+        mockTokenFindMany.mockResolvedValueOnce([]);
+        mockFetchErc20Headers.mockResolvedValueOnce({
+            [configuredSepoliaWeth]: {
+                name: 'Wrapped Ether',
+                symbol: 'WETH',
+                decimals: 18,
+            },
+        });
 
         await syncTokenContentData([Chain.SEPOLIA]);
 
@@ -164,79 +195,105 @@ describe('syncTokenContentData', () => {
         );
     });
 
-    it('marks tokens with extensions.coingeckoId: null as excludedFromCoingecko without affecting omitted extensions', async () => {
+    it('applies explicit coingeckoId: null exclusion and reconciles stale ERC4626 IDs, removed exclusions, and legacy tokenlist logos on full sync', async () => {
         const excludedAddress = '0x0000000000000000000000000000000000000001';
-        const unannotatedAddress = '0x0000000000000000000000000000000000000002';
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async (url: string) => {
-                if (url.includes('tokenlist')) {
-                    return {
-                        ok: true,
-                        json: async () => ({
-                            name: 'Test List',
-                            timestamp: '2026-10-28T00:00:00Z',
-                            tokens: [
-                                {
-                                    chainId: 11155111,
-                                    address: excludedAddress,
-                                    name: 'Excluded Token',
-                                    symbol: 'EXCL',
-                                    decimals: 18,
-                                    logoURI: '',
-                                    extensions: { coingeckoId: null },
-                                },
-                                {
-                                    chainId: 11155111,
-                                    address: unannotatedAddress,
-                                    name: 'Plain Token',
-                                    symbol: 'PLAIN',
-                                    decimals: 18,
-                                    logoURI: '',
-                                },
-                            ],
-                        }),
-                    };
-                }
-                return {
-                    ok: true,
-                    json: async () => ({}),
-                };
-            }),
-        );
+        const explicitErc4626Address = '0xd11c452fc99cf405034ee446803b6f6c1f6d5ed8';
+        stubMetadataFetch({
+            '1': {
+                [excludedAddress]: { coingeckoId: null },
+                [explicitErc4626Address]: { coingeckoId: 'treehouse-eth' },
+            },
+        });
         mockTokenFindMany.mockResolvedValueOnce([
-            { address: excludedAddress, chain: Chain.SEPOLIA },
-            { address: unannotatedAddress, chain: Chain.SEPOLIA },
+            { address: excludedAddress, chain: Chain.MAINNET },
+            { address: explicitErc4626Address, chain: Chain.MAINNET },
         ]);
 
-        await syncTokenContentData([Chain.SEPOLIA]);
+        await syncTokenContentData([Chain.MAINNET]);
 
-        expect(mockTokenUpsert).toHaveBeenCalledWith(
-            expect.objectContaining({
-                update: expect.objectContaining({
-                    address: excludedAddress,
-                    coingeckoTokenId: null,
-                    excludedFromCoingecko: true,
-                }),
-            }),
-        );
-        const plainUpsert = mockTokenUpsert.mock.calls.find(
-            ([call]) => (call as { create: { address: string } }).create.address === unannotatedAddress,
-        )?.[0] as { create: Record<string, unknown> };
-        expect(plainUpsert.create).not.toHaveProperty('excludedFromCoingecko');
+        expect(mockTokenUpdate).toHaveBeenCalledWith({
+            where: { address_chain: { address: excludedAddress, chain: Chain.MAINNET } },
+            data: {
+                coingeckoTokenId: null,
+                excludedFromCoingecko: true,
+            },
+        });
+        expect(mockTokenUpdate).toHaveBeenCalledWith({
+            where: { address_chain: { address: explicitErc4626Address, chain: Chain.MAINNET } },
+            data: {
+                coingeckoTokenId: 'treehouse-eth',
+                excludedFromCoingecko: false,
+            },
+        });
+
+        // Reconcile clears stale coingeckoTokenId on non-overridden ERC4626 tokens, preserving explicit overrides
+        expect(mockTokenUpdateMany).toHaveBeenCalledWith({
+            where: {
+                chain: Chain.MAINNET,
+                coingeckoTokenId: { not: null },
+                types: { some: { type: 'ERC4626' } },
+                address: { notIn: [explicitErc4626Address] },
+            },
+            data: { coingeckoTokenId: null },
+        });
+        expect(mockTokenUpdateMany).toHaveBeenCalledWith({
+            where: {
+                chain: Chain.MAINNET,
+                excludedFromCoingecko: true,
+                address: { notIn: [excludedAddress] },
+            },
+            data: { excludedFromCoingecko: false },
+        });
+        expect(mockTokenUpdateMany).toHaveBeenCalledWith({
+            where: {
+                chain: Chain.MAINNET,
+                logoURI: { startsWith: 'https://raw.githubusercontent.com/frontier-fi/tokenlists/' },
+            },
+            data: { logoURI: null },
+        });
     });
 
-    it('filters upserts to filterAddresses and skips full-chain token scans when scoped', async () => {
+    it('skips missing override tokens whose on-chain ERC20 header fetch returns invalid metadata', async () => {
+        const brokenAddress = '0x0000000000000000000000000000000000000bad';
+        stubMetadataFetch({
+            '1': {
+                [brokenAddress]: { logo: `${brokenAddress}.png` },
+            },
+        });
+        mockTokenFindMany.mockResolvedValueOnce([]);
+        mockFetchErc20Headers.mockResolvedValueOnce({
+            [brokenAddress]: {
+                name: 'undefined',
+                symbol: 'undefined',
+                decimals: Number.NaN,
+            },
+        });
+
+        await syncTokenContentData([Chain.MAINNET]);
+
+        expect(mockTokenUpsert).not.toHaveBeenCalled();
+        expect(mockSyncErc4626Tokens).not.toHaveBeenCalled();
+    });
+
+    it('filters to filterAddresses and skips full-chain reconciliation when scoped', async () => {
+        stubMetadataFetch({
+            '11155111': {
+                [existingAddress]: { coingeckoId: 'usd-coin' },
+                [newAddress]: { logo: `${newAddress}.png` },
+            },
+        });
+        mockTokenFindMany.mockResolvedValueOnce([{ address: newAddress, chain: Chain.SEPOLIA }]);
+
         await syncTokenContentData([Chain.SEPOLIA], [newAddress]);
 
-        expect(mockTokenUpsert).toHaveBeenCalledTimes(1);
-        expect(mockTokenUpsert).toHaveBeenCalledWith(
-            expect.objectContaining({
-                where: { address_chain: { address: newAddress, chain: Chain.SEPOLIA } },
-            }),
-        );
+        expect(mockTokenUpdate).toHaveBeenCalledTimes(1);
+        expect(mockTokenUpdate).toHaveBeenCalledWith({
+            where: { address_chain: { address: newAddress, chain: Chain.SEPOLIA } },
+            data: { logoURI: `${contentSources.tokenImagesBaseUrl}/${newAddress}.png` },
+        });
+        expect(mockFetchErc20Headers).not.toHaveBeenCalled();
         expect(mockSyncErc4626Tokens).not.toHaveBeenCalled();
-        expect(mockTokenFindMany).not.toHaveBeenCalled();
+        expect(mockTokenUpdateMany).not.toHaveBeenCalled();
     });
 
     it('syncs blocked tokens from JSON per chain, normalizes/dedupes addresses, ignores unconfigured chains, and removes stale entries', async () => {
@@ -245,32 +302,15 @@ describe('syncTokenContentData', () => {
         const missingFromDb = '0x3231Cb76718CDeF2155FC47b5286d82e6eDA273f';
         const staleBlockedId = '0x0000000000000000000000000000000000000099-MAINNET-BLOCKED_V3';
 
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async (url: string) => {
-                if (url.includes('tokenlist')) {
-                    return {
-                        ok: true,
-                        json: async () => ({
-                            name: 'Test List',
-                            timestamp: '2026-10-28T00:00:00Z',
-                            tokens: [],
-                        }),
-                    };
-                }
-                return {
-                    ok: true,
-                    json: async () => ({
-                        '1': [blockedMainnetChecksum, blockedMainnetLower, missingFromDb],
-                        '100': ['0x420CA0f9B9b604cE0fd9C18EF134C705e5Fa3430'],
-                    }),
-                };
-            }),
+        stubMetadataFetch(
+            {},
+            {
+                '1': [blockedMainnetChecksum, blockedMainnetLower, missingFromDb],
+                '100': ['0x420CA0f9B9b604cE0fd9C18EF134C705e5Fa3430'],
+            },
         );
 
-        mockTokenFindMany
-            .mockResolvedValueOnce([])
-            .mockResolvedValueOnce([{ address: blockedMainnetLower, chain: Chain.MAINNET }]);
+        mockTokenFindMany.mockResolvedValueOnce([{ address: blockedMainnetLower, chain: Chain.MAINNET }]);
         mockTokenTypeFindMany.mockResolvedValueOnce([
             {
                 id: staleBlockedId,
