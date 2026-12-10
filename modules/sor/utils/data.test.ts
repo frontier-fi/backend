@@ -158,6 +158,11 @@ describe('routing safety', () => {
             expect.objectContaining({
                 where: expect.objectContaining({
                     chain: 'BASE',
+                    NOT: {
+                        categories: {
+                            has: 'BLACK_LISTED',
+                        },
+                    },
                     dynamicData: {
                         totalSharesNum: { gt: 0.000000000001 },
                         swapEnabled: true,
@@ -169,6 +174,52 @@ describe('routing safety', () => {
         expect(automatic.pools.map((p) => p.id)).toEqual(['0xliquid']);
         expect(automaticEmpty.pools.map((p) => p.id)).toEqual(['0xliquid']);
         expect(explicitLowLiq.pools.map((p) => p.id)).toEqual(['0xlowliq']);
+    });
+
+    it('excludes BLACK_LISTED pools at the DB query level and in memory even when requested via explicit poolIds', async () => {
+        const blacklistedPool = {
+            id: '0x1111111111111111111111111111111111111111',
+            address: '0x1111111111111111111111111111111111111111',
+            protocolVersion: 3,
+            categories: ['BLACK_LISTED'],
+            hook: null,
+            tokens: [],
+            dynamicData: { totalLiquidity: 100_000 },
+        };
+        const healthyPool = {
+            id: '0x2222222222222222222222222222222222222222',
+            address: '0x2222222222222222222222222222222222222222',
+            protocolVersion: 3,
+            categories: [],
+            hook: null,
+            tokens: [],
+            dynamicData: { totalLiquidity: 100_000 },
+        };
+        const poolQuery = vi
+            .spyOn(prisma.prismaPool, 'findMany')
+            .mockResolvedValue([blacklistedPool, healthyPool] as any);
+        vi.spyOn(prisma.prismaTokenType, 'findMany').mockResolvedValue([]);
+        vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([]);
+        vi.spyOn(prisma.prismaPriceRateProviderData, 'findMany').mockResolvedValue([]);
+        vi.spyOn(tokenService, 'getErc4626Data').mockResolvedValue({});
+        vi.spyOn(tokenService, 'getTokens').mockResolvedValue([]);
+
+        const automatic = await getBasePoolsFromDb('BASE', 3, true);
+        const explicit = await getBasePoolsFromDb('BASE', 3, true, [blacklistedPool.id]);
+
+        expect(poolQuery).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    NOT: {
+                        categories: {
+                            has: 'BLACK_LISTED',
+                        },
+                    },
+                }),
+            }),
+        );
+        expect(automatic.pools.map((p) => p.id)).toEqual([healthyPool.id]);
+        expect(explicit.pools).toEqual([]);
     });
 
     it('rejects poolIds arrays exceeding MAX_SOR_POOL_IDS with 400 BAD_USER_INPUT before hitting the DB', async () => {

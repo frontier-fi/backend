@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPublicClient, HttpRequestError, InvalidParamsRpcError, RpcRequestError } from 'viem';
+import { createPublicClient, HttpRequestError, InvalidParamsRpcError, RpcRequestError, toEventSelector } from 'viem';
 import { formatLogLine } from '../../common/logger';
 import { ViemClient } from '../types';
 import { createRpcHttpTransport } from '../viem-client';
@@ -66,6 +66,46 @@ describe('getChangedPoolsV3', () => {
             '0x1234000000000000000000000000000000000002',
         ]);
         expect(stderrSpy).not.toHaveBeenCalled();
+    });
+
+    it('subscribes to deduplicated Balancer V3 LiquidityAdded and LiquidityRemoved events instead of obsolete PoolBalanceChanged', async () => {
+        const getLogs = vi.fn().mockResolvedValue([]);
+        const client = { getLogs } as unknown as ViemClient;
+
+        await getChangedPoolsV3(VAULT_ADDRESS, client, 100n, 200n);
+
+        expect(getLogs).toHaveBeenCalledTimes(1);
+        const passedEvents = getLogs.mock.calls[0][0].events as Array<{ name: string; type: string }>;
+        const eventNames = passedEvents.map((event) => event.name);
+
+        expect(eventNames).toHaveLength(8);
+        expect(new Set(eventNames).size).toBe(8);
+        expect(eventNames).not.toContain('PoolBalanceChanged');
+        expect(eventNames).toEqual(
+            expect.arrayContaining([
+                'LiquidityAdded',
+                'LiquidityRemoved',
+                'Swap',
+                'SwapFeePercentageChanged',
+                'PoolPausedStateChanged',
+                'PoolRecoveryModeStateChanged',
+                'AggregateSwapFeePercentageChanged',
+                'AggregateYieldFeePercentageChanged',
+            ]),
+        );
+
+        const liquidityAdded = passedEvents.find((event) => event.name === 'LiquidityAdded');
+        const liquidityRemoved = passedEvents.find((event) => event.name === 'LiquidityRemoved');
+        expect(toEventSelector(liquidityAdded as any)).toBe(
+            toEventSelector(
+                'event LiquidityAdded(address indexed,address indexed,uint8 indexed,uint256,uint256[],uint256[])',
+            ),
+        );
+        expect(toEventSelector(liquidityRemoved as any)).toBe(
+            toEventSelector(
+                'event LiquidityRemoved(address indexed,address indexed,uint8 indexed,uint256,uint256[],uint256[])',
+            ),
+        );
     });
 
     it('returns empty array without calling RPC when fromBlock > toBlock', async () => {

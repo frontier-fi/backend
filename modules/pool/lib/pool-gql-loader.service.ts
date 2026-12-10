@@ -67,7 +67,7 @@ export class PoolGqlLoaderService {
                     where: {
                         chain_rateProviderAddress: {
                             chain: mappedPool.chain,
-                            rateProviderAddress: token.priceRateProvider,
+                            rateProviderAddress: token.priceRateProvider.toLowerCase(),
                         },
                     },
                 });
@@ -102,7 +102,7 @@ export class PoolGqlLoaderService {
                             where: {
                                 chain_rateProviderAddress: {
                                     chain: mappedPool.chain,
-                                    rateProviderAddress: nestedToken.priceRateProvider,
+                                    rateProviderAddress: nestedToken.priceRateProvider.toLowerCase(),
                                 },
                             },
                         });
@@ -135,6 +135,35 @@ export class PoolGqlLoaderService {
         }
     }
 
+    private async loadSafeRateProvidersByChain(where?: QueryPoolGetPoolsArgs['where']): Promise<Map<Chain, string[]>> {
+        const rows = await prisma.prismaPriceRateProviderData.findMany({
+            where: {
+                chain: {
+                    in: where?.chainIn || undefined,
+                    notIn: where?.chainNotIn || undefined,
+                },
+                reviewed: true,
+                summary: 'safe',
+            },
+            select: {
+                chain: true,
+                rateProviderAddress: true,
+            },
+        });
+
+        const byChain = new Map<Chain, string[]>();
+        for (const row of rows) {
+            const existing = byChain.get(row.chain);
+            const normalized = row.rateProviderAddress.toLowerCase();
+            if (existing) {
+                existing.push(normalized);
+            } else {
+                byChain.set(row.chain, [normalized]);
+            }
+        }
+        return byChain;
+    }
+
     public async getPools(args: QueryPoolGetPoolsArgs): Promise<GqlPoolMinimal[]> {
         const { first, skip } = validatePagination(args);
         validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
@@ -144,6 +173,9 @@ export class PoolGqlLoaderService {
         // this makes sure that we don't load ALL user balances when we don't filter on userAddress
         // need to support ordering and paging by userbalanceUsd. Need to take care of that here, as the DB does not (and should not) store the usd balance
         if (args.where?.userAddress) {
+            const safeProvidersByChain = args.where.reviewedOnly
+                ? await this.loadSafeRateProvidersByChain(args.where)
+                : undefined;
             const effectiveSkip = skip ?? 0;
             const queryArgs =
                 args.orderBy === 'userbalanceUsd'
@@ -151,7 +183,7 @@ export class PoolGqlLoaderService {
                       { ...args, first: undefined, skip: undefined }
                     : { ...args, first, skip };
             const pools = await prisma.prismaPool.findMany({
-                ...this.mapQueryArgsToPoolQuery(queryArgs),
+                ...this.mapQueryArgsToPoolQuery(queryArgs, safeProvidersByChain),
                 include: {
                     ...this.getPoolMinimalInclude(args.where.userAddress),
                 },
@@ -183,24 +215,9 @@ export class PoolGqlLoaderService {
                     : sortedPools.slice(effectiveSkip);
             }
 
-            if (args.where.reviewedOnly) {
-                // if a pool has a rateprovider that is non-zero address, it needs to have a review to be included in the results
-                return gqlPools.filter((pool) => {
-                    for (const token of pool.poolTokens) {
-                        if (token.priceRateProvider && token.priceRateProvider !== zeroAddress) {
-                            if (!token.priceRateProviderData?.reviewed) {
-                                return false;
-                            }
-                        }
-                    }
-                    return true;
-                });
-            }
-
             return gqlPools;
         }
 
-        const reviewedOnly = args.where?.reviewedOnly;
         let queryArgs: QueryPoolGetPoolsArgs = args;
 
         // Use full-text search using search_vector
@@ -270,8 +287,12 @@ export class PoolGqlLoaderService {
             };
         }
 
+        const safeProvidersByChain = queryArgs.where?.reviewedOnly
+            ? await this.loadSafeRateProvidersByChain(queryArgs.where)
+            : undefined;
+
         const pools = await prisma.prismaPool.findMany({
-            ...this.mapQueryArgsToPoolQuery(queryArgs),
+            ...this.mapQueryArgsToPoolQuery(queryArgs, safeProvidersByChain),
             include: this.getPoolInclude(),
         });
 
@@ -283,20 +304,6 @@ export class PoolGqlLoaderService {
 
             // load underlying token info into PoolTokenDetail
             await enrichWithErc4626Data(mappedPool.poolTokens, mappedPool.chain);
-        }
-
-        if (reviewedOnly) {
-            // if a pool has a rateprovider that is non-zero address, it needs to have a review to be included in the results
-            return gqlPools.filter((pool) => {
-                for (const token of pool.poolTokens) {
-                    if (token.priceRateProvider && token.priceRateProvider !== zeroAddress) {
-                        if (!token.priceRateProviderData?.reviewed) {
-                            return false;
-                        }
-                    }
-                }
-                return true;
-            });
         }
 
         return gqlPools;
@@ -370,7 +377,12 @@ export class PoolGqlLoaderService {
             // graphql type parsing doesnt seem to understand bigints
             return parseInt(searchResults[0].count as unknown as string);
         } else {
-            return prisma.prismaPool.count({ where: this.mapQueryArgsToPoolQuery(args).where });
+            const safeProvidersByChain = args.where?.reviewedOnly
+                ? await this.loadSafeRateProvidersByChain(args.where)
+                : undefined;
+            return prisma.prismaPool.count({
+                where: this.mapQueryArgsToPoolQuery(args, safeProvidersByChain).where,
+            });
         }
     }
 
@@ -397,7 +409,10 @@ export class PoolGqlLoaderService {
         return featuredPools;
     }
 
-    private mapQueryArgsToPoolQuery(args: QueryPoolGetPoolsArgs): Prisma.PrismaPoolFindManyArgs {
+    private mapQueryArgsToPoolQuery(
+        args: QueryPoolGetPoolsArgs,
+        safeProvidersByChain?: Map<Chain, string[]>,
+    ): Prisma.PrismaPoolFindManyArgs {
         const { first, skip } = validatePagination(args);
         const minTvl = validateNonNegativeFloat(args.where?.minTvl, 'minTvl');
         const createTime = validateTimestampRange(args.where?.createTime, 'createTime');
@@ -511,6 +526,9 @@ export class PoolGqlLoaderService {
         const tokenFilters: Prisma.PrismaPoolWhereInput[] = [];
         if (allTokensFilter.length > 0) tokenFilters.push({ OR: allTokensFilter });
         if (allTokensFilterNot.length > 0) tokenFilters.push({ AND: allTokensFilterNot });
+        if (where?.reviewedOnly && safeProvidersByChain) {
+            tokenFilters.push(buildReviewedOnlyWhere(safeProvidersByChain));
+        }
 
         const requestedCategories = [
             ...(where?.categoryIn && !where?.tagIn ? where.categoryIn.map((s) => s.toUpperCase()) : []),
@@ -901,5 +919,93 @@ const searchFilters = (args: QueryPoolGetPoolsArgs): Prisma.Sql => {
         conditions.push(Prisma.sql`d."totalLiquidity" >= ${minTvl}`);
     }
 
+    if (args.where?.reviewedOnly) {
+        conditions.push(Prisma.sql`NOT EXISTS (
+            SELECT 1
+            FROM "PrismaPoolToken" pt
+            WHERE pt."poolId" = p.id
+              AND pt.chain = p.chain
+              AND (
+                  (
+                      pt."priceRateProvider" IS NOT NULL
+                      AND pt."priceRateProvider" <> ''
+                      AND LOWER(pt."priceRateProvider") <> ${zeroAddress}
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM "PrismaPriceRateProviderData" prpd
+                          WHERE prpd.chain = pt.chain
+                            AND LOWER(prpd."rateProviderAddress") = LOWER(pt."priceRateProvider")
+                            AND prpd.reviewed = true
+                            AND prpd.summary = 'safe'
+                      )
+                  )
+                  OR (
+                      pt."nestedPoolId" IS NOT NULL
+                      AND EXISTS (
+                          SELECT 1
+                          FROM "PrismaPoolToken" npt
+                          WHERE npt."poolId" = pt."nestedPoolId"
+                            AND npt.chain = pt.chain
+                            AND npt."priceRateProvider" IS NOT NULL
+                            AND npt."priceRateProvider" <> ''
+                            AND LOWER(npt."priceRateProvider") <> ${zeroAddress}
+                            AND NOT EXISTS (
+                                SELECT 1
+                                FROM "PrismaPriceRateProviderData" nprpd
+                                WHERE nprpd.chain = npt.chain
+                                  AND LOWER(nprpd."rateProviderAddress") = LOWER(npt."priceRateProvider")
+                                  AND nprpd.reviewed = true
+                                  AND nprpd.summary = 'safe'
+                            )
+                      )
+                  )
+              )
+        )`);
+    }
+
     return Prisma.join(conditions, ' AND ');
+};
+
+const buildSafeTokenRateProviderCondition = (
+    safeProvidersByChain: Map<Chain, string[]>,
+): Prisma.PrismaPoolTokenWhereInput => {
+    const allowedProviderConditions: Prisma.PrismaPoolTokenWhereInput[] = [
+        { priceRateProvider: null },
+        { priceRateProvider: '' },
+        { priceRateProvider: { equals: zeroAddress, mode: 'insensitive' } },
+    ];
+    for (const [chain, addresses] of safeProvidersByChain.entries()) {
+        if (addresses.length > 0) {
+            allowedProviderConditions.push({
+                chain,
+                priceRateProvider: { in: addresses, mode: 'insensitive' },
+            });
+        }
+    }
+    return { OR: allowedProviderConditions };
+};
+
+const buildReviewedOnlyWhere = (safeProvidersByChain: Map<Chain, string[]>): Prisma.PrismaPoolWhereInput => {
+    const safeTokenCondition = buildSafeTokenRateProviderCondition(safeProvidersByChain);
+    return {
+        tokens: {
+            every: {
+                AND: [
+                    safeTokenCondition,
+                    {
+                        OR: [
+                            { nestedPoolId: null },
+                            {
+                                nestedPool: {
+                                    tokens: {
+                                        every: safeTokenCondition,
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+        },
+    };
 };

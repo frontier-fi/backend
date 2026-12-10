@@ -1117,6 +1117,12 @@ export default [
                 type: 'address',
             },
             {
+                indexed: true,
+                internalType: 'enum AddLiquidityKind',
+                name: 'kind',
+                type: 'uint8',
+            },
+            {
                 indexed: false,
                 internalType: 'uint256',
                 name: 'totalSupply',
@@ -1124,9 +1130,9 @@ export default [
             },
             {
                 indexed: false,
-                internalType: 'int256[]',
-                name: 'deltas',
-                type: 'int256[]',
+                internalType: 'uint256[]',
+                name: 'amountsAddedRaw',
+                type: 'uint256[]',
             },
             {
                 indexed: false,
@@ -1135,7 +1141,50 @@ export default [
                 type: 'uint256[]',
             },
         ],
-        name: 'PoolBalanceChanged',
+        name: 'LiquidityAdded',
+        type: 'event',
+    },
+    {
+        anonymous: false,
+        inputs: [
+            {
+                indexed: true,
+                internalType: 'address',
+                name: 'pool',
+                type: 'address',
+            },
+            {
+                indexed: true,
+                internalType: 'address',
+                name: 'liquidityProvider',
+                type: 'address',
+            },
+            {
+                indexed: true,
+                internalType: 'enum RemoveLiquidityKind',
+                name: 'kind',
+                type: 'uint8',
+            },
+            {
+                indexed: false,
+                internalType: 'uint256',
+                name: 'totalSupply',
+                type: 'uint256',
+            },
+            {
+                indexed: false,
+                internalType: 'uint256[]',
+                name: 'amountsRemovedRaw',
+                type: 'uint256[]',
+            },
+            {
+                indexed: false,
+                internalType: 'uint256[]',
+                name: 'swapFeeAmountsRaw',
+                type: 'uint256[]',
+            },
+        ],
+        name: 'LiquidityRemoved',
         type: 'event',
     },
     {
@@ -3029,6 +3078,12 @@ export default [
                 type: 'address',
             },
             {
+                indexed: true,
+                internalType: 'enum AddLiquidityKind',
+                name: 'kind',
+                type: 'uint8',
+            },
+            {
                 indexed: false,
                 internalType: 'uint256',
                 name: 'totalSupply',
@@ -3036,9 +3091,9 @@ export default [
             },
             {
                 indexed: false,
-                internalType: 'int256[]',
-                name: 'deltas',
-                type: 'int256[]',
+                internalType: 'uint256[]',
+                name: 'amountsAddedRaw',
+                type: 'uint256[]',
             },
             {
                 indexed: false,
@@ -3047,7 +3102,50 @@ export default [
                 type: 'uint256[]',
             },
         ],
-        name: 'PoolBalanceChanged',
+        name: 'LiquidityAdded',
+        type: 'event',
+    },
+    {
+        anonymous: false,
+        inputs: [
+            {
+                indexed: true,
+                internalType: 'address',
+                name: 'pool',
+                type: 'address',
+            },
+            {
+                indexed: true,
+                internalType: 'address',
+                name: 'liquidityProvider',
+                type: 'address',
+            },
+            {
+                indexed: true,
+                internalType: 'enum RemoveLiquidityKind',
+                name: 'kind',
+                type: 'uint8',
+            },
+            {
+                indexed: false,
+                internalType: 'uint256',
+                name: 'totalSupply',
+                type: 'uint256',
+            },
+            {
+                indexed: false,
+                internalType: 'uint256[]',
+                name: 'amountsRemovedRaw',
+                type: 'uint256[]',
+            },
+            {
+                indexed: false,
+                internalType: 'uint256[]',
+                name: 'swapFeeAmountsRaw',
+                type: 'uint256[]',
+            },
+        ],
+        name: 'LiquidityRemoved',
         type: 'event',
     },
     {
