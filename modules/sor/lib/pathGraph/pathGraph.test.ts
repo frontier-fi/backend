@@ -1,7 +1,8 @@
 import { SwapKind, Token, TokenAmount } from '@frontier-fi/maths';
 import { PathGraph } from './pathGraph';
 import { BasePool } from '../basePool';
-import { describe, test, expect, beforeEach } from 'vitest';
+import { SorAbortError, SorTraversalLimitError } from '../../errors';
+import { describe, test, expect, beforeEach, vi, afterEach } from 'vitest';
 
 const baseConfig = {
     maxDepth: 6,
@@ -1361,6 +1362,807 @@ describe('PathGraph search algorithms', () => {
                 ['pHigh1a', 'pHigh2'],
                 ['pHigh1b', 'pHigh2'],
             ]);
+        });
+    });
+
+    describe('PathGraph clique pruning, reachability, boundary depths & deadlines', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        test('9-node single-pool clique under minSwapAmountRatio=0 and maxDepthFallback=10 finishes in <50ms without queue blowup', () => {
+            const g = new PathGraph();
+            const tokIn = new Token(1, '0x0000000000000000000000000000000000000001', 6, 'TIN');
+            const wrappedIn = new Token(1, '0x0000000000000000000000000000000000000002', 6, 'wTIN');
+            const bridge = new Token(1, '0x0000000000000000000000000000000000000003', 18, 'BRG');
+            const wrappedBridge = new Token(1, '0x0000000000000000000000000000000000000004', 18, 'wBRG');
+            const tokOut = new Token(1, '0x0000000000000000000000000000000000000005', 18, 'TOUT');
+            const indexTokens = Array.from(
+                { length: 7 },
+                (_, i) => new Token(1, `0x000000000000000000000000000000000000010${i}`, 18, `idx${i}`),
+            );
+
+            // - Buffer tokIn <-> wrappedIn
+            // - 8-token + BPT = 9-node complete clique hanging off wrappedIn
+            // - tokIn <-> bridge -> wrappedBridge buffer -> tokOut pool
+            const bufIn = createMockPool('0xbuf_in', [tokIn, wrappedIn], {
+                poolType: 'Buffer',
+                getNormalizedLiquidity: () => 500_000n,
+            });
+            const indexPool = createMockPool(
+                '0x0000000000000000000000000000000000009001',
+                [wrappedIn, ...indexTokens],
+                {
+                    getNormalizedLiquidity: () => 10_000n,
+                },
+            );
+            const bridgePool = createMockPool('0x0000000000000000000000000000000000009002', [tokIn, bridge], {
+                getNormalizedLiquidity: () => 100_000n,
+            });
+            const bufBridge = createMockPool('0xbuf_bridge', [bridge, wrappedBridge], {
+                poolType: 'Buffer',
+                getNormalizedLiquidity: () => 500_000n,
+            });
+            const outPool = createMockPool('0x0000000000000000000000000000000000009003', [wrappedBridge, tokOut], {
+                getNormalizedLiquidity: () => 200_000n,
+            });
+
+            g.buildGraph({
+                pools: [bufIn, indexPool, bridgePool, bufBridge, outPool],
+                enableAddRemoveLiquidityPaths: true,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            const startMs = performance.now();
+            const paths = g.getCandidatePaths({
+                tokenIn: tokIn,
+                tokenOut: tokOut,
+                swapAmount: TokenAmount.fromRawAmount(tokIn, 500_000_000n),
+                swapKind: SwapKind.GivenIn,
+                graphTraversalConfig: {
+                    maxDepth: 10,
+                    maxDepthFallback: 10,
+                    maxTokenPaths: 50,
+                    minSwapAmountRatio: 0,
+                },
+            });
+            const elapsedMs = performance.now() - startMs;
+
+            expect(elapsedMs).toBeLessThan(50);
+            expect(paths.length).toBeGreaterThan(0);
+            expect(paths.map((p) => p.pools.map((pool) => pool.id))).toContainEqual([
+                '0x0000000000000000000000000000000000009002',
+                '0xbuf_bridge',
+                '0x0000000000000000000000000000000000009003',
+            ]);
+            for (const path of paths) {
+                const ids = path.pools.map((p) => p.id);
+                expect(new Set(ids).size).toBe(ids.length);
+            }
+        });
+
+        test('disconnected target in a dense clique graph returns [] immediately via reverse-BFS reachability', () => {
+            const g = new PathGraph();
+            const cliqueTokens = Array.from(
+                { length: 10 },
+                (_, i) => new Token(1, `0x000000000000000000000000000000000000c00${i}`, 18, `C${i}`),
+            );
+            const isolatedOut1 = new Token(1, '0x000000000000000000000000000000000000d001', 18, 'OUT1');
+            const isolatedOut2 = new Token(1, '0x000000000000000000000000000000000000d002', 18, 'OUT2');
+
+            // Dense clique of distinct pairwise pools (so even without same-pool pruning it would explode without reachability)
+            const cliquePools: BasePool[] = [];
+            for (let i = 0; i < cliqueTokens.length; i++) {
+                for (let j = i + 1; j < cliqueTokens.length; j++) {
+                    cliquePools.push(createMockPool(`0xclique_${i}_${j}`, [cliqueTokens[i], cliqueTokens[j]]));
+                }
+            }
+            const disconnectedPool = createMockPool('0xisolated', [isolatedOut1, isolatedOut2]);
+
+            g.buildGraph({
+                pools: [...cliquePools, disconnectedPool],
+                enableAddRemoveLiquidityPaths: true,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            const startMs = performance.now();
+            const paths = g.getCandidatePaths({
+                tokenIn: cliqueTokens[0],
+                tokenOut: isolatedOut1,
+                swapAmount: TokenAmount.fromRawAmount(cliqueTokens[0], 1_000n),
+                swapKind: SwapKind.GivenIn,
+                graphTraversalConfig: {
+                    maxDepth: 10,
+                    maxDepthFallback: 10,
+                    maxTokenPaths: 50,
+                    minSwapAmountRatio: 0,
+                },
+            });
+            const elapsedMs = performance.now() - startMs;
+
+            expect(paths).toEqual([]);
+            expect(elapsedMs).toBeLessThan(15);
+
+            // Directed unreachability: only target -> source exists, not source -> target
+            const directed = new PathGraph();
+            const prices = new Map<string, number>([
+                [tokenA.address.toLowerCase(), 1],
+                [tokenB.address.toLowerCase(), 10],
+            ]);
+            const oneWayPool = createMockPool('0xoneway', [tokenA, tokenB], {
+                getLimitAmountSwap: () => 100n * 10n ** 18n,
+            });
+            directed.buildGraph({
+                pools: [oneWayPool],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: prices,
+                minLimitThresholdUSD: 500, // B->A limitUSD=1000 kept, A->B limitUSD=100 dropped
+            });
+
+            expect(
+                directed.getCandidatePaths({
+                    tokenIn: tokenA,
+                    tokenOut: tokenB,
+                    swapAmount: TokenAmount.fromRawAmount(tokenA, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    graphTraversalConfig: { minSwapAmountRatio: 0 },
+                }),
+            ).toEqual([]);
+        });
+
+        test('same-pool pruning preserves parallel multi-pool edges and matches unpruned valid paths', () => {
+            const g = new PathGraph();
+            const tokenE = new Token(1, '0xe', 18);
+
+            // p1 is a 3-token pool [A, B, C]; p2 is a 3-token pool [B, C, D]; p3 connects [C, D, E]
+            // - A -> B uses ONLY [p1] -> forcedPools = [p1]
+            // - B -> C has parallel [p1, p2] -> p2 is free, so B -> C must NOT be pruned (and p2 becomes forced)
+            // - C -> D has parallel [p2, p3] -> p3 is free, so C -> D must NOT be pruned
+            // - A -> B -> C -> D via [p1, p2, p3] is valid!
+            const p1 = createMockPool('p1', [tokenA, tokenB, tokenC], { getNormalizedLiquidity: () => 300n });
+            const p2 = createMockPool('p2', [tokenB, tokenC, tokenD], { getNormalizedLiquidity: () => 200n });
+            const p3 = createMockPool('p3', [tokenC, tokenD, tokenE], { getNormalizedLiquidity: () => 100n });
+
+            g.buildGraph({
+                pools: [p1, p2, p3],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            const paths = g.getCandidatePaths({
+                tokenIn: tokenA,
+                tokenOut: tokenD,
+                swapAmount: TokenAmount.fromRawAmount(tokenA, 1_000n),
+                swapKind: SwapKind.GivenIn,
+                graphTraversalConfig: {
+                    ...baseConfig,
+                    maxDepth: 5,
+                    maxDepthFallback: 5,
+                    minSwapAmountRatio: 0,
+                },
+            });
+
+            const poolSequences = paths.map((p) => p.pools.map((pool) => pool.id));
+            // Must find A->B->D [p1, p2], A->C->D [p1, p2], A->C->D [p1, p3], AND A->B->C->D [p1, p2, p3]
+            expect(poolSequences).toContainEqual(['p1', 'p2']);
+            expect(poolSequences).toContainEqual(['p1', 'p3']);
+            expect(poolSequences).toContainEqual(['p1', 'p2', 'p3']);
+            for (const seq of poolSequences) {
+                expect(new Set(seq).size).toBe(seq.length);
+            }
+
+            // Also test two parallel multi-token pools sharing ALL three tokens [A, B, C]:
+            // Neither pool is forced on A->B ([pA, pB] both free), so A->B->C must yield BOTH [pA, pB] and [pB, pA]
+            const gParallel = new PathGraph();
+            const pA = createMockPool('pA', [tokenA, tokenB, tokenC], { getNormalizedLiquidity: () => 500n });
+            const pB = createMockPool('pB', [tokenA, tokenB, tokenC], { getNormalizedLiquidity: () => 400n });
+            gParallel.buildGraph({
+                pools: [pA, pB],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            const parallelPaths = gParallel.getCandidatePaths({
+                tokenIn: tokenA,
+                tokenOut: tokenC,
+                swapAmount: TokenAmount.fromRawAmount(tokenA, 1_000n),
+                swapKind: SwapKind.GivenIn,
+                graphTraversalConfig: {
+                    ...baseConfig,
+                    maxDepth: 4,
+                    maxDepthFallback: 4,
+                    minSwapAmountRatio: 0,
+                },
+            });
+
+            const parallelSeqs = parallelPaths.map((p) => p.pools.map((pool) => pool.id));
+            expect(parallelSeqs).toContainEqual(['pA']);
+            expect(parallelSeqs).toContainEqual(['pB']);
+            expect(parallelSeqs).toContainEqual(['pA', 'pB']);
+            expect(parallelSeqs).toContainEqual(['pB', 'pA']);
+            expect(parallelSeqs).not.toContainEqual(['pA', 'pA']);
+            expect(parallelSeqs).not.toContainEqual(['pB', 'pB']);
+
+            // Exhaustive equivalence check against an unpruned reference search on a mixed multi-token + parallel-pool graph
+            const t = Array.from(
+                { length: 6 },
+                (_, i) => new Token(1, `0x000000000000000000000000000000000000aa0${i}`, 18),
+            );
+            const mixedPools = [
+                createMockPool('m1', [t[0], t[1], t[2]], { getNormalizedLiquidity: () => 500n }),
+                createMockPool('m2', [t[1], t[2], t[3]], { getNormalizedLiquidity: () => 400n }),
+                createMockPool('m3', [t[2], t[3], t[4]], { getNormalizedLiquidity: () => 300n }),
+                createMockPool('m4', [t[1], t[4], t[5]], { getNormalizedLiquidity: () => 200n }),
+                createMockPool('m5', [t[3], t[5]], { getNormalizedLiquidity: () => 150n }),
+                createMockPool('m6', [t[0], t[3]], { getNormalizedLiquidity: () => 100n }),
+            ];
+            const gMixed = new PathGraph();
+            gMixed.buildGraph({
+                pools: mixedPools,
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            const maxDepth = 5;
+            const actualPaths = gMixed.getCandidatePaths({
+                tokenIn: t[0],
+                tokenOut: t[5],
+                swapAmount: TokenAmount.fromRawAmount(t[0], 1_000n),
+                swapKind: SwapKind.GivenIn,
+                graphTraversalConfig: {
+                    maxDepth,
+                    maxDepthFallback: maxDepth,
+                    maxTokenPaths: 1_000,
+                    maxCandidatesPerTokenPath: 1_000,
+                    maxCandidatesGlobally: 1_000,
+                    minSwapAmountRatio: 0,
+                },
+            });
+            const actualKeys = new Set(
+                actualPaths.map(
+                    (p) => `${p.tokens.map((tok) => tok.address).join('->')}|${p.pools.map((pl) => pl.id).join(',')}`,
+                ),
+            );
+
+            // Reference unpruned DFS enumerating every simple-token, unique-pool path up to maxDepth nodes
+            const expectedKeys = new Set<string>();
+            const edgesMap = (gMixed as any).edges as Map<string, Map<string, Array<{ pool: BasePool }>>>;
+            const dfs = (cur: string, visitedTokens: string[], usedPools: string[]) => {
+                if (cur === t[5].address) {
+                    expectedKeys.add(`${visitedTokens.join('->')}|${usedPools.join(',')}`);
+                    return;
+                }
+                if (visitedTokens.length >= maxDepth) return;
+                const nbrs = edgesMap.get(cur);
+                if (!nbrs) return;
+                for (const [next, segs] of nbrs.entries()) {
+                    if (visitedTokens.includes(next)) continue;
+                    for (const seg of segs) {
+                        if (usedPools.includes(seg.pool.id)) continue;
+                        dfs(next, [...visitedTokens, next], [...usedPools, seg.pool.id]);
+                    }
+                }
+            };
+            dfs(t[0].address, [t[0].address], []);
+
+            expect(expectedKeys.size).toBeGreaterThan(10);
+            expect(actualKeys).toEqual(expectedKeys);
+        });
+
+        test('distToTarget pruning handles exact 1-hop, maxDepth, maxDepthFallback, same-token, and maxDepth > maxDepthFallback boundaries', () => {
+            const g = new PathGraph();
+            const chain = Array.from(
+                { length: 10 },
+                (_, i) => new Token(1, `0x0000000000000000000000000000000000000e0${i}`, 18, `T${i}`),
+            );
+            // Linear chain T0 -> T1 -> ... -> T9 (10 nodes, 9 hops)
+            const chainPools = Array.from({ length: 9 }, (_, i) =>
+                createMockPool(`chain_${i}`, [chain[i], chain[i + 1]]),
+            );
+            g.buildGraph({
+                pools: chainPools,
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            // tokenIn === tokenOut returns [] immediately
+            expect(
+                g['findAllValidTokenPaths']({
+                    tokenIn: chain[0].address,
+                    tokenOut: chain[0].address,
+                    config: { ...baseConfig },
+                }),
+            ).toEqual([]);
+
+            // 1-hop boundary (2 nodes): maxDepth=2 includes, maxDepth=1 excludes
+            expect(
+                g['findAllValidTokenPaths']({
+                    tokenIn: chain[0].address,
+                    tokenOut: chain[1].address,
+                    config: { ...baseConfig, maxDepth: 2, maxDepthFallback: 2 },
+                }),
+            ).toEqual([[chain[0].address, chain[1].address]]);
+            expect(
+                g['findAllValidTokenPaths']({
+                    tokenIn: chain[0].address,
+                    tokenOut: chain[1].address,
+                    config: { ...baseConfig, maxDepth: 1, maxDepthFallback: 1 },
+                }),
+            ).toEqual([]);
+
+            // Exact maxDepth boundary (4 nodes: T0->T1->T2->T3)
+            expect(
+                g['findAllValidTokenPaths']({
+                    tokenIn: chain[0].address,
+                    tokenOut: chain[3].address,
+                    config: { ...baseConfig, maxDepth: 4, maxDepthFallback: 4 },
+                }),
+            ).toHaveLength(1);
+            expect(
+                g['findAllValidTokenPaths']({
+                    tokenIn: chain[0].address,
+                    tokenOut: chain[3].address,
+                    config: { ...baseConfig, maxDepth: 3, maxDepthFallback: 3 },
+                }),
+            ).toEqual([]);
+
+            // Exact maxDepthFallback boundary (10 nodes: T0->...->T9 with maxDepth=8, maxDepthFallback=10)
+            expect(
+                g['findAllValidTokenPaths']({
+                    tokenIn: chain[0].address,
+                    tokenOut: chain[9].address,
+                    config: { ...baseConfig, maxDepth: 8, maxDepthFallback: 10 },
+                }),
+            ).toEqual([chain.map((t) => t.address)]);
+            expect(
+                g['findAllValidTokenPaths']({
+                    tokenIn: chain[0].address,
+                    tokenOut: chain[9].address,
+                    config: { ...baseConfig, maxDepth: 8, maxDepthFallback: 9 },
+                }),
+            ).toEqual([]);
+
+            // maxDepth > maxDepthFallback: when a 2-node direct path exists alongside a 6-node path (T0..T5),
+            // finding the 2-node path switches active depth to maxDepth=6 and still discovers the 6-node path
+            const gAsym = new PathGraph();
+            gAsym.buildGraph({
+                pools: [
+                    createMockPool('direct_0_5', [chain[0], chain[5]], { getNormalizedLiquidity: () => 500n }),
+                    ...chainPools.slice(0, 5),
+                ],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+            const asymPaths = gAsym['findAllValidTokenPaths']({
+                tokenIn: chain[0].address,
+                tokenOut: chain[5].address,
+                config: { ...baseConfig, maxDepth: 6, maxDepthFallback: 4 },
+            });
+            expect(asymPaths).toContainEqual([chain[0].address, chain[5].address]);
+            expect(asymPaths).toContainEqual(chain.slice(0, 6).map((t) => t.address));
+        });
+
+        test('enforces synchronous wall-clock deadlineMs at entry, mid-BFS, and during candidate validation', () => {
+            // 1. Expired deadline at entry throws SorAbortError with reason="timeout"
+            expect(() =>
+                graph.getCandidatePaths({
+                    tokenIn: tokenA,
+                    tokenOut: tokenD,
+                    swapAmount: TokenAmount.fromRawAmount(tokenA, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    deadlineMs: performance.now() - 1,
+                }),
+            ).toThrowError(SorAbortError);
+
+            try {
+                graph.getCandidatePaths({
+                    tokenIn: tokenA,
+                    tokenOut: tokenD,
+                    swapAmount: TokenAmount.fromRawAmount(tokenA, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    graphTraversalConfig: { deadlineMs: performance.now() - 1 },
+                });
+                expect.unreachable('Expected SorAbortError');
+            } catch (err) {
+                expect(err).toBeInstanceOf(SorAbortError);
+                expect((err as SorAbortError).reason).toBe('timeout');
+            }
+
+            // 2. Deadline expiring mid-BFS (after >256 pops) aborts synchronously without yielding to event loop
+            const denseGraph = new PathGraph();
+            const layerTokens = Array.from({ length: 4 }, (_, l) =>
+                Array.from({ length: 8 }, (_, i) => new Token(1, `0x00000000000000000000000000000000000f${l}${i}`, 18)),
+            );
+            const src = new Token(1, '0x000000000000000000000000000000000000fa00', 18);
+            const dst = new Token(1, '0x000000000000000000000000000000000000fb00', 18);
+            const densePools: BasePool[] = [];
+            for (let i = 0; i < 8; i++) {
+                densePools.push(createMockPool(`src_${i}`, [src, layerTokens[0][i]]));
+                densePools.push(createMockPool(`dst_${i}`, [layerTokens[3][i], dst]));
+            }
+            for (let l = 0; l < 3; l++) {
+                for (let i = 0; i < 8; i++) {
+                    for (let j = 0; j < 8; j++) {
+                        densePools.push(createMockPool(`l${l}_${i}_${j}`, [layerTokens[l][i], layerTokens[l + 1][j]]));
+                    }
+                }
+            }
+            denseGraph.buildGraph({
+                pools: densePools,
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            let nowCalls = 0;
+            let reverseBfsDone = false;
+            const originalComputeDist = (denseGraph as any).computeDistToTarget.bind(denseGraph);
+            vi.spyOn(denseGraph as any, 'computeDistToTarget').mockImplementation((...args: unknown[]) => {
+                const dist = originalComputeDist(...args);
+                reverseBfsDone = true;
+                return dist;
+            });
+            vi.spyOn(performance, 'now').mockImplementation(() => {
+                if (!reverseBfsDone) return 1_000;
+                nowCalls += 1;
+                // head=0 passes; head=256 exceeds deadline inside forward BFS
+                return nowCalls >= 2 ? 10_000 : 1_000;
+            });
+
+            expect(() =>
+                denseGraph.getCandidatePaths({
+                    tokenIn: src,
+                    tokenOut: dst,
+                    swapAmount: TokenAmount.fromRawAmount(src, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    graphTraversalConfig: {
+                        maxDepth: 6,
+                        maxDepthFallback: 6,
+                        maxTokenPaths: 5_000,
+                        minSwapAmountRatio: 0,
+                    },
+                    deadlineMs: 5_000,
+                }),
+            ).toThrowError(SorAbortError);
+            expect(reverseBfsDone).toBe(true);
+            expect(nowCalls).toBe(2);
+
+            vi.restoreAllMocks();
+
+            // 3. Deadline expiring inside expandAndValidateCandidates throws SorAbortError synchronously
+            let validationCalls = 0;
+            const slowPool = createMockPool('slow', [tokenA, tokenB], {
+                getLimitAmountSwap: () => {
+                    validationCalls += 1;
+                    return 10_000n;
+                },
+            });
+            const gVal = new PathGraph();
+            gVal.buildGraph({
+                pools: [slowPool, createMockPool('slow2', [tokenA, tokenB])],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+            vi.spyOn(performance, 'now').mockImplementation(() => (validationCalls >= 3 ? 20_000 : 1_000));
+            expect(() =>
+                gVal.getCandidatePaths({
+                    tokenIn: tokenA,
+                    tokenOut: tokenB,
+                    swapAmount: TokenAmount.fromRawAmount(tokenA, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    deadlineMs: 5_000,
+                }),
+            ).toThrowError(SorAbortError);
+        });
+
+        test('drains already-queued prefixes once maxQueue is reached instead of discarding valid routes', () => {
+            const g = new PathGraph();
+            const src = new Token(1, '0x000000000000000000000000000000000000d100', 18, 'SRC');
+            const dst = new Token(1, '0x000000000000000000000000000000000000d1ff', 18, 'DST');
+            const highHub = new Token(1, '0x000000000000000000000000000000000000d101', 18, 'HUB');
+            const directPred = new Token(1, '0x000000000000000000000000000000000000d102', 18, 'PRED');
+            const spokes = Array.from(
+                { length: 5 },
+                (_, i) => new Token(1, `0x000000000000000000000000000000000000d11${i}`, 18, `S${i}`),
+            );
+            const mid = new Token(1, '0x000000000000000000000000000000000000d120', 18, 'MID');
+
+            // SRC -> highHub (NL=1000) is expanded before SRC -> directPred (NL=100).
+            // Expanding highHub pushes spokes[0..4] (all reachable to DST via mid) and hits maxQueue=6
+            // while directPred (1 hop from DST) is already queued at index 2.
+            const pools = [
+                createMockPool('src_hub', [src, highHub], { getNormalizedLiquidity: () => 1_000n }),
+                createMockPool('src_pred', [src, directPred], { getNormalizedLiquidity: () => 100n }),
+                createMockPool('pred_dst', [directPred, dst], { getNormalizedLiquidity: () => 100n }),
+                ...spokes.flatMap((s, i) => [
+                    createMockPool(`hub_s${i}`, [highHub, s], { getNormalizedLiquidity: () => 500n }),
+                    createMockPool(`s${i}_mid`, [s, mid], { getNormalizedLiquidity: () => 500n }),
+                ]),
+                createMockPool('mid_dst', [mid, dst], { getNormalizedLiquidity: () => 500n }),
+            ];
+
+            g.buildGraph({
+                pools,
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            // Queue trace with maxQueue=6:
+            // [SRC] (len 1) -> pop SRC -> pushes [SRC, HUB] (len 2), [SRC, PRED] (len 3)
+            // -> pop HUB -> pushes 3 spokes (len 6 === maxQueue)
+            // -> drain mode: skips non-direct prefixes, pops [SRC, PRED] (nodeDist === 1) -> finds [SRC, PRED, DST]!
+            const tokenPaths = g['findAllValidTokenPaths']({
+                tokenIn: src.address,
+                tokenOut: dst.address,
+                config: {
+                    ...baseConfig,
+                    maxQueue: 6,
+                    maxDepth: 5,
+                    maxDepthFallback: 5,
+                },
+            });
+
+            expect(tokenPaths).toContainEqual([src.address, directPred.address, dst.address]);
+            // Verify enqueue cap held: none of the 5-node spoke->mid->dst paths could be expanded past maxQueue
+            expect(tokenPaths).toEqual([[src.address, directPred.address, dst.address]]);
+        });
+
+        test('throws SorTraversalLimitError when maxQueue truncates a search with zero valid paths while completed searches return []', () => {
+            // Layered graph: SRC -> L0(6) -> L1(6) -> L2(6) -> DST (all valid 5-node routes)
+            const g = new PathGraph();
+            const src = new Token(1, '0x000000000000000000000000000000000000e100', 18, 'SRC');
+            const dst = new Token(1, '0x000000000000000000000000000000000000e1ff', 18, 'DST');
+            const layers = Array.from({ length: 3 }, (_, l) =>
+                Array.from({ length: 6 }, (_, i) => new Token(1, `0x0000000000000000000000000000000000e${l}0${i}`, 18)),
+            );
+            const pools: BasePool[] = [];
+            for (let i = 0; i < 6; i++) {
+                pools.push(createMockPool(`src_0_${i}`, [src, layers[0][i]]));
+                pools.push(createMockPool(`2_${i}_dst`, [layers[2][i], dst]));
+            }
+            for (let l = 0; l < 2; l++) {
+                for (let i = 0; i < 6; i++) {
+                    for (let j = 0; j < 6; j++) {
+                        pools.push(createMockPool(`l${l}_${i}_${j}`, [layers[l][i], layers[l + 1][j]]));
+                    }
+                }
+            }
+
+            g.buildGraph({
+                pools,
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            // Tight maxQueue=20 fills before reaching L2 (the direct predecessors of DST) -> throws SorTraversalLimitError
+            expect(() =>
+                g.getCandidatePaths({
+                    tokenIn: src,
+                    tokenOut: dst,
+                    swapAmount: TokenAmount.fromRawAmount(src, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    graphTraversalConfig: {
+                        ...baseConfig,
+                        maxDepth: 5,
+                        maxDepthFallback: 5,
+                        maxQueue: 20,
+                        minSwapAmountRatio: 0,
+                    },
+                }),
+            ).toThrowError(SorTraversalLimitError);
+            expect(g.wasLastSearchTruncated).toBe(true);
+
+            // Direct findAllValidTokenPaths also surfaces budget exhaustion instead of returning []
+            expect(() =>
+                g['findAllValidTokenPaths']({
+                    tokenIn: src.address,
+                    tokenOut: dst.address,
+                    config: {
+                        ...baseConfig,
+                        maxDepth: 5,
+                        maxDepthFallback: 5,
+                        maxQueue: 20,
+                    },
+                }),
+            ).toThrowError(SorTraversalLimitError);
+
+            // With sufficient queue budget, the same graph finds routes cleanly without truncation
+            const fullPaths = g.getCandidatePaths({
+                tokenIn: src,
+                tokenOut: dst,
+                swapAmount: TokenAmount.fromRawAmount(src, 1_000n),
+                swapKind: SwapKind.GivenIn,
+                graphTraversalConfig: {
+                    ...baseConfig,
+                    maxDepth: 5,
+                    maxDepthFallback: 5,
+                    maxQueue: 50_000,
+                    minSwapAmountRatio: 0,
+                },
+            });
+            expect(fullPaths.length).toBeGreaterThan(0);
+            expect(g.wasLastSearchTruncated).toBe(false);
+
+            // Truncated search that drains a single path which then fails isValidPath must still throw SorTraversalLimitError
+            const gMixed = new PathGraph();
+            const directPred = new Token(1, '0x000000000000000000000000000000000000e201', 18, 'DP');
+            const highHub = new Token(1, '0x000000000000000000000000000000000000e202', 18, 'HUB');
+            const spokes = Array.from(
+                { length: 5 },
+                (_, i) => new Token(1, `0x000000000000000000000000000000000000e21${i}`, 18, `SP${i}`),
+            );
+            const mid = new Token(1, '0x000000000000000000000000000000000000e220', 18, 'MID');
+            gMixed.buildGraph({
+                pools: [
+                    createMockPool('m_src_hub', [src, highHub], { getNormalizedLiquidity: () => 1_000n }),
+                    createMockPool('m_src_dp', [src, directPred], {
+                        poolType: 'Buffer',
+                        getNormalizedLiquidity: () => 100n,
+                    }),
+                    createMockPool('m_dp_dst', [directPred, dst], {
+                        poolType: 'Buffer',
+                        getNormalizedLiquidity: () => 100n,
+                    }),
+                    ...spokes.flatMap((s, i) => [
+                        createMockPool(`m_hub_s${i}`, [highHub, s], { getNormalizedLiquidity: () => 500n }),
+                        createMockPool(`m_s${i}_mid`, [s, mid], { getNormalizedLiquidity: () => 500n }),
+                    ]),
+                    createMockPool('m_mid_dst', [mid, dst], { getNormalizedLiquidity: () => 500n }),
+                ],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            expect(() =>
+                gMixed.getCandidatePaths({
+                    tokenIn: src,
+                    tokenOut: dst,
+                    swapAmount: TokenAmount.fromRawAmount(src, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    graphTraversalConfig: {
+                        ...baseConfig,
+                        maxQueue: 6,
+                        maxDepth: 5,
+                        maxDepthFallback: 5,
+                        maxBuffersInPath: 1, // rejects [src, directPred, dst] (2 buffers) while spoke paths were dropped
+                        minSwapAmountRatio: 0,
+                    },
+                }),
+            ).toThrowError(SorTraversalLimitError);
+
+            // Exact-fit non-truncated graph (enqueues exactly maxQueue entries with no dropped extensions) returns []
+            const gExact = new PathGraph();
+            const midOnly = new Token(1, '0x000000000000000000000000000000000000e301', 18, 'ONLY');
+            gExact.buildGraph({
+                pools: [
+                    createMockPool('ex_1', [src, midOnly], { poolType: 'Buffer' }),
+                    createMockPool('ex_2', [midOnly, dst], { poolType: 'Buffer' }),
+                ],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+            // Queue holds [src] then [src, midOnly] (length === 2 === maxQueue), and midOnly has no other valid continuations
+            const exactPaths = gExact.getCandidatePaths({
+                tokenIn: src,
+                tokenOut: dst,
+                swapAmount: TokenAmount.fromRawAmount(src, 1_000n),
+                swapKind: SwapKind.GivenIn,
+                graphTraversalConfig: {
+                    ...baseConfig,
+                    maxQueue: 2,
+                    maxDepth: 4,
+                    maxDepthFallback: 4,
+                    maxBuffersInPath: 1,
+                    minSwapAmountRatio: 0,
+                },
+            });
+            expect(exactPaths).toEqual([]);
+            expect(gExact.wasLastSearchTruncated).toBe(false);
+        });
+
+        test('polls wall-clock deadline inside reverse BFS including high-degree predecessor scans', () => {
+            // 1. High-degree target node with 3,000 predecessors: clock expires after scan starts and aborts within <= 256 visits
+            const gFanIn = new PathGraph();
+            const src = new Token(1, '0x000000000000000000000000000000000000f100', 18, 'SRC');
+            const dst = new Token(1, '0x000000000000000000000000000000000000f1ff', 18, 'DST');
+            gFanIn.buildGraph({
+                pools: [createMockPool('seed', [src, dst])],
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            const predecessorAddresses = Array.from(
+                { length: 3_000 },
+                (_, i) => `0x0000000000000000000000000000000000aa${i.toString(16).padStart(4, '0')}`,
+            );
+            let visitedPredecessors = 0;
+            const trackedPredecessors = {
+                [Symbol.iterator]: function* () {
+                    for (const pred of predecessorAddresses) {
+                        visitedPredecessors += 1;
+                        yield pred;
+                    }
+                },
+            };
+            (gFanIn as any).reverseEdges.set(dst.address, trackedPredecessors);
+
+            // Deadline passes entry checks, then expires as soon as the predecessor scan begins
+            vi.spyOn(performance, 'now').mockImplementation(() => (visitedPredecessors >= 1 ? 10_000 : 1_000));
+
+            try {
+                gFanIn.getCandidatePaths({
+                    tokenIn: src,
+                    tokenOut: dst,
+                    swapAmount: TokenAmount.fromRawAmount(src, 1_000n),
+                    swapKind: SwapKind.GivenIn,
+                    deadlineMs: 5_000,
+                });
+                expect.unreachable('Expected SorAbortError');
+            } catch (err) {
+                expect(err).toBeInstanceOf(SorAbortError);
+                expect((err as SorAbortError).reason).toBe('timeout');
+            }
+            expect(visitedPredecessors).toBeGreaterThan(0);
+            expect(visitedPredecessors).toBeLessThanOrEqual(260);
+
+            vi.restoreAllMocks();
+
+            // 2. Multi-hop reverse BFS chain aborts mid-traversal when clock expires across queue pops
+            const gChain = new PathGraph();
+            const chainLen = 600;
+            const chainTokens = Array.from(
+                { length: chainLen },
+                (_, i) => new Token(1, `0x0000000000000000000000000000000000bb${i.toString(16).padStart(4, '0')}`, 18),
+            );
+            const chainPools = Array.from({ length: chainLen - 1 }, (_, i) =>
+                createMockPool(`rc_${i}`, [chainTokens[i], chainTokens[i + 1]]),
+            );
+            gChain.buildGraph({
+                pools: chainPools,
+                enableAddRemoveLiquidityPaths: false,
+                swapKind: SwapKind.GivenIn,
+                tokenPrices: new Map<string, number>(),
+                minLimitThresholdUSD: 0,
+            });
+
+            let reverseNowCalls = 0;
+            vi.spyOn(performance, 'now').mockImplementation(() => {
+                reverseNowCalls += 1;
+                return reverseNowCalls >= 2 ? 10_000 : 1_000;
+            });
+
+            expect(() =>
+                gChain['computeDistToTarget'](chainTokens[chainLen - 1].address, chainLen, undefined, 5_000),
+            ).toThrowError(SorAbortError);
+            expect(reverseNowCalls).toBe(2);
         });
     });
 });

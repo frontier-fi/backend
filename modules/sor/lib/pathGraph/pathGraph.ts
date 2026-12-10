@@ -3,18 +3,23 @@ import { PathSegment, PathGraphTraversalConfig } from './pathGraphTypes';
 import { BasePool } from '../basePool';
 import { PathLocal } from '../path';
 import { Address, formatUnits } from 'viem';
-import { SorAbortError } from '../../errors';
+import { checkSorAbort, SorTraversalLimitError } from '../../errors';
 
 const DEFAULT_MAX_PATH_SEGMENTS_PER_TOKEN_PAIR = 4;
 export const DEFAULT_MAX_DEPTH = 8;
 export const DEFAULT_MAX_DEPTH_FALLBACK = 10;
+export const DEFAULT_MAX_QUEUE = 50_000;
 
 type PathCandidateProps = { ranks: number[]; boundNL: bigint };
+type SortedNeighborEntry = { neighbor: string; poolIds: string[] };
 
 export class PathGraph {
     private nodes: Set<string>;
     private edges: Map<string, Map<string, PathSegment[]>>;
+    private reverseEdges: Map<string, Set<string>>;
+    private sortedNeighbors: Map<string, SortedNeighborEntry[]>;
     private poolAddressMap: Map<string, BasePool>;
+    private lastSearchTruncated: boolean;
 
     /**
      * A directed graph used to find optimal swap paths between tokens.
@@ -30,7 +35,14 @@ export class PathGraph {
     constructor() {
         this.nodes = new Set();
         this.edges = new Map();
+        this.reverseEdges = new Map();
+        this.sortedNeighbors = new Map();
         this.poolAddressMap = new Map();
+        this.lastSearchTruncated = false;
+    }
+
+    public get wasLastSearchTruncated(): boolean {
+        return this.lastSearchTruncated;
     }
 
     /**
@@ -51,6 +63,8 @@ export class PathGraph {
         swapKind,
         tokenPrices,
         minLimitThresholdUSD,
+        signal,
+        deadlineMs,
     }: {
         pools: BasePool[];
         maxPathSegmentsPerTokenPair?: number;
@@ -58,10 +72,17 @@ export class PathGraph {
         swapKind: SwapKind;
         tokenPrices: Map<string, number>;
         minLimitThresholdUSD: number;
+        signal?: AbortSignal;
+        deadlineMs?: number;
     }) {
+        checkSorAbort(signal, deadlineMs);
+
         this.poolAddressMap = new Map();
         this.nodes = new Set();
         this.edges = new Map();
+        this.reverseEdges = new Map();
+        this.sortedNeighbors = new Map();
+        this.lastSearchTruncated = false;
 
         this.buildPoolAddressMap(pools);
         this.addAllTokensAsGraphNodes({ pools, enableAddRemoveLiquidityPaths });
@@ -72,7 +93,10 @@ export class PathGraph {
             swapKind,
             tokenPrices,
             minLimitThresholdUSD,
+            signal,
+            deadlineMs,
         });
+        this.buildSortedNeighbors();
     }
 
     // Since the path combinations here can get quite large, we use configurable parameters
@@ -95,6 +119,7 @@ export class PathGraph {
         swapKind,
         graphTraversalConfig,
         signal,
+        deadlineMs,
     }: {
         tokenIn: Token;
         tokenOut: Token;
@@ -102,11 +127,12 @@ export class PathGraph {
         swapKind: SwapKind;
         graphTraversalConfig?: Partial<PathGraphTraversalConfig>;
         signal?: AbortSignal;
+        deadlineMs?: number;
     }): PathLocal[] {
-        // Check if already aborted
-        if (signal?.aborted) {
-            throw new SorAbortError();
-        }
+        const effectiveDeadlineMs = deadlineMs ?? graphTraversalConfig?.deadlineMs;
+
+        // Check if already aborted or past wall-clock deadline
+        checkSorAbort(signal, effectiveDeadlineMs);
 
         const isHyperEvm = tokenIn.chainId === 999;
 
@@ -114,33 +140,40 @@ export class PathGraph {
         const config: PathGraphTraversalConfig = {
             maxDepth: DEFAULT_MAX_DEPTH,
             maxDepthFallback: DEFAULT_MAX_DEPTH_FALLBACK,
-            maxQueue: 1_000_000,
+            maxQueue: DEFAULT_MAX_QUEUE,
             maxTokenPaths: 50,
             maxBuffersInPath: isHyperEvm ? 2 : 5, // limited only on HyperEvm due to gas cost limits on small blocks - virtually unlimited otherwise
             maxCandidatesPerTokenPath: 20,
             maxCandidatesGlobally: 100,
             minSwapAmountRatio: 0.1, // Default to 10% so asymmetric split partners (e.g. 75/25, 90/10) are retained
             ...graphTraversalConfig,
+            deadlineMs: effectiveDeadlineMs,
         };
 
         // Calculate minimum limit threshold based on swap amount and ratio (basis-point precision)
         const minLimitThreshold =
             (swapAmount.amount * BigInt(Math.floor(config.minSwapAmountRatio * 10_000))) / 10_000n;
 
-        let paths = this.findAndValidatePathsForConfig({
+        this.lastSearchTruncated = false;
+
+        const primarySearch = this.findAndValidatePathsForConfig({
             tokenIn: tokenIn.address,
             tokenOut: tokenOut.address,
             swapKind,
             minLimitThreshold,
             config,
             signal,
+            deadlineMs: effectiveDeadlineMs,
         });
+        let paths = primarySearch.paths;
+        let truncated = primarySearch.truncated;
 
         // If shallow paths within config.maxDepth were discovered by BFS (preventing findAllValidTokenPaths
         // from using config.maxDepthFallback), but all of those shallow paths failed validation,
         // retry traversal up to config.maxDepthFallback.
-        if (paths.length === 0 && config.maxDepthFallback > config.maxDepth) {
-            paths = this.findAndValidatePathsForConfig({
+        if (paths.length === 0 && config.maxDepthFallback > config.maxDepth && primarySearch.tokenPathsFound > 0) {
+            checkSorAbort(signal, effectiveDeadlineMs);
+            const fallbackSearch = this.findAndValidatePathsForConfig({
                 tokenIn: tokenIn.address,
                 tokenOut: tokenOut.address,
                 swapKind,
@@ -151,7 +184,15 @@ export class PathGraph {
                     maxDepth: config.maxDepthFallback,
                 },
                 signal,
+                deadlineMs: effectiveDeadlineMs,
             });
+            paths = fallbackSearch.paths;
+            truncated = truncated || fallbackSearch.truncated;
+        }
+
+        this.lastSearchTruncated = truncated;
+        if (paths.length === 0 && truncated) {
+            throw new SorTraversalLimitError();
         }
 
         return paths.map((path) => {
@@ -174,6 +215,7 @@ export class PathGraph {
         minLimitThreshold,
         config,
         signal,
+        deadlineMs,
     }: {
         tokenIn: string;
         tokenOut: string;
@@ -181,18 +223,19 @@ export class PathGraph {
         minLimitThreshold: bigint;
         config: PathGraphTraversalConfig;
         signal?: AbortSignal;
-    }): PathSegment[][] {
-        const tokenPaths = this.findAllValidTokenPaths({
+        deadlineMs?: number;
+    }): { paths: PathSegment[][]; tokenPathsFound: number; truncated: boolean } {
+        const effectiveDeadlineMs = deadlineMs ?? config.deadlineMs;
+        const { tokenPaths, truncated } = this.findTokenPathsWithBudget({
             tokenIn,
             tokenOut,
             config,
             signal,
+            deadlineMs: effectiveDeadlineMs,
         });
 
         // Check if aborted after finding token paths
-        if (signal?.aborted) {
-            throw new SorAbortError();
-        }
+        checkSorAbort(signal, effectiveDeadlineMs);
 
         // Step 1: Generate all candidate combinations across all token paths
         const candidateGroups: Array<{
@@ -203,9 +246,7 @@ export class PathGraph {
 
         for (const tokenPath of tokenPaths) {
             // Check for abort periodically
-            if (signal?.aborted) {
-                throw new SorAbortError();
-            }
+            checkSorAbort(signal, effectiveDeadlineMs);
 
             const segmentCount = tokenPath.length - 1;
             if (segmentCount <= 0) continue;
@@ -238,12 +279,19 @@ export class PathGraph {
         );
 
         // Check if aborted before validation
-        if (signal?.aborted) {
-            throw new SorAbortError();
-        }
+        checkSorAbort(signal, effectiveDeadlineMs);
 
         // Step 2: Expand and validate the selected candidates
-        return this.expandAndValidateCandidates(allPathCandidates, swapKind, minLimitThreshold, config, signal);
+        const paths = this.expandAndValidateCandidates(
+            allPathCandidates,
+            swapKind,
+            minLimitThreshold,
+            config,
+            signal,
+            effectiveDeadlineMs,
+        );
+
+        return { paths, tokenPathsFound: tokenPaths.length, truncated };
     }
 
     private buildPoolAddressMap(pools: BasePool[]) {
@@ -279,6 +327,8 @@ export class PathGraph {
         swapKind,
         tokenPrices,
         minLimitThresholdUSD,
+        signal,
+        deadlineMs,
     }: {
         pools: BasePool[];
         maxPathSegmentsPerTokenPair: number;
@@ -286,8 +336,11 @@ export class PathGraph {
         swapKind?: SwapKind;
         tokenPrices?: Map<string, number>;
         minLimitThresholdUSD?: number;
+        signal?: AbortSignal;
+        deadlineMs?: number;
     }) {
         for (const pool of pools) {
+            checkSorAbort(signal, deadlineMs);
             const tokens = pool.tokens.map((t) => t.token);
             if (enableAddRemoveLiquidityPaths && pool.poolType !== 'Buffer') {
                 tokens.push(new Token(pool.tokens[0].token.chainId, pool.address.toLowerCase() as Address, 18)); // Also consider BPT token pairs
@@ -390,63 +443,240 @@ export class PathGraph {
             pathSegment.tokenOut.address,
             sorted.length > maxPathSegmentsPerTokenPair ? sorted.slice(0, maxPathSegmentsPerTokenPair) : sorted,
         );
+
+        let incoming = this.reverseEdges.get(pathSegment.tokenOut.address);
+        if (!incoming) {
+            incoming = new Set();
+            this.reverseEdges.set(pathSegment.tokenOut.address, incoming);
+        }
+        incoming.add(pathSegment.tokenIn.address);
+        this.sortedNeighbors.delete(pathSegment.tokenIn.address);
     }
 
-    private findAllValidTokenPaths({
+    private buildSortedNeighborsForNode(neighbors: Map<string, PathSegment[]>): SortedNeighborEntry[] {
+        return [...neighbors.entries()]
+            .sort((a, b) => {
+                const liqA = a[1][0]?.normalizedLiquidity ?? 0n;
+                const liqB = b[1][0]?.normalizedLiquidity ?? 0n;
+                return liqA > liqB ? -1 : liqA < liqB ? 1 : 0;
+            })
+            .map(([neighbor, segments]) => {
+                const poolIds: string[] = [];
+                for (let i = 0; i < segments.length; i++) {
+                    const poolId = segments[i].pool.id;
+                    if (!poolIds.includes(poolId)) {
+                        poolIds.push(poolId);
+                    }
+                }
+                return { neighbor, poolIds };
+            });
+    }
+
+    private buildSortedNeighbors(): void {
+        this.sortedNeighbors = new Map();
+        for (const [tokenIn, neighbors] of this.edges.entries()) {
+            this.sortedNeighbors.set(tokenIn, this.buildSortedNeighborsForNode(neighbors));
+        }
+    }
+
+    private getSortedNeighbors(node: string): SortedNeighborEntry[] | undefined {
+        const cached = this.sortedNeighbors.get(node);
+        if (cached) {
+            return cached;
+        }
+        const neighbors = this.edges.get(node);
+        if (!neighbors) {
+            return undefined;
+        }
+        const sorted = this.buildSortedNeighborsForNode(neighbors);
+        this.sortedNeighbors.set(node, sorted);
+        return sorted;
+    }
+
+    /**
+     * Reverse BFS from `tokenOut` up to `maxEdges` hops to compute shortest directed edge distance
+     * from every reachable token to `tokenOut` (`dist.get(tokenOut) === 0`).
+     */
+    private computeDistToTarget(
+        tokenOut: string,
+        maxEdges: number,
+        signal?: AbortSignal,
+        deadlineMs?: number,
+    ): Map<string, number> {
+        const dist = new Map<string, number>();
+        if (!this.nodes.has(tokenOut)) {
+            return dist;
+        }
+        dist.set(tokenOut, 0);
+        if (maxEdges <= 0) {
+            return dist;
+        }
+
+        const queue: string[] = [tokenOut];
+        let head = 0;
+        let ops = 0;
+
+        while (head < queue.length) {
+            if ((ops++ & 0xff) === 0) {
+                checkSorAbort(signal, deadlineMs);
+            }
+
+            const current = queue[head++];
+            const currentDist = dist.get(current)!;
+            if (currentDist >= maxEdges) {
+                continue;
+            }
+
+            const predecessors = this.reverseEdges.get(current);
+            if (!predecessors) {
+                continue;
+            }
+
+            const nextDist = currentDist + 1;
+            for (const prev of predecessors) {
+                if ((ops++ & 0xff) === 0) {
+                    checkSorAbort(signal, deadlineMs);
+                }
+                if (!dist.has(prev)) {
+                    dist.set(prev, nextDist);
+                    queue.push(prev);
+                }
+            }
+        }
+
+        return dist;
+    }
+
+    private findAllValidTokenPaths(params: {
+        tokenIn: string;
+        tokenOut: string;
+        config: PathGraphTraversalConfig;
+        signal?: AbortSignal;
+        deadlineMs?: number;
+    }): string[][] {
+        const { tokenPaths, truncated } = this.findTokenPathsWithBudget(params);
+        if (tokenPaths.length === 0 && truncated) {
+            throw new SorTraversalLimitError();
+        }
+        return tokenPaths;
+    }
+
+    private findTokenPathsWithBudget({
         tokenIn,
         tokenOut,
         config,
         signal,
+        deadlineMs,
     }: {
         tokenIn: string;
         tokenOut: string;
         config: PathGraphTraversalConfig;
         signal?: AbortSignal;
-    }): string[][] {
-        const results: string[][] = [];
-        const queue: { node: string; tokenPath: string[] }[] = [{ node: tokenIn, tokenPath: [tokenIn] }];
+        deadlineMs?: number;
+    }): { tokenPaths: string[][]; truncated: boolean } {
+        const effectiveDeadlineMs = deadlineMs ?? config.deadlineMs;
+        checkSorAbort(signal, effectiveDeadlineMs);
 
-        while (queue.length > 0 && results.length < config.maxTokenPaths && queue.length < config.maxQueue) {
-            // Check for abort in the main loop
-            if (signal?.aborted) {
-                throw new SorAbortError();
+        if (tokenIn === tokenOut) {
+            return { tokenPaths: [], truncated: false };
+        }
+
+        const maxPossibleDepth = Math.max(config.maxDepth, config.maxDepthFallback);
+        if (maxPossibleDepth < 2) {
+            return { tokenPaths: [], truncated: false };
+        }
+
+        const distToTarget = this.computeDistToTarget(tokenOut, maxPossibleDepth - 1, signal, effectiveDeadlineMs);
+        const startDist = distToTarget.get(tokenIn);
+        // The first path discovered must fit within config.maxDepthFallback; if even the shortest
+        // directed path exceeds it, no path can ever be discovered.
+        if (startDist === undefined || startDist + 1 > config.maxDepthFallback) {
+            return { tokenPaths: [], truncated: false };
+        }
+
+        const results: string[][] = [];
+        const queue: Array<{ node: string; tokenPath: string[]; forcedPools: readonly string[] }> = [
+            { node: tokenIn, tokenPath: [tokenIn], forcedPools: [] },
+        ];
+        let head = 0;
+        let truncated = false;
+
+        while (head < queue.length && results.length < config.maxTokenPaths) {
+            // Check for abort and wall-clock deadline periodically (every 256 pops, including head === 0)
+            if ((head & 0xff) === 0) {
+                checkSorAbort(signal, effectiveDeadlineMs);
             }
 
-            const { node, tokenPath } = queue.shift()!;
+            const { node, tokenPath, forcedPools } = queue[head++];
 
-            const neighbors = this.edges.get(node);
-            if (!neighbors) continue;
+            const maxDepthAtNode = results.length > 0 ? config.maxDepth : config.maxDepthFallback;
+            const nodeDist = distToTarget.get(node);
+            if (nodeDist === undefined || tokenPath.length + nodeDist > maxDepthAtNode) {
+                continue;
+            }
 
-            // Visit neighbors in descending order of their top edge's normalizedLiquidity
-            // so that high-liquidity corridors are prioritized when maxTokenPaths is reached
-            const sortedNeighbors = [...neighbors.entries()].sort((a, b) => {
-                const liqA = a[1][0]?.normalizedLiquidity ?? 0n;
-                const liqB = b[1][0]?.normalizedLiquidity ?? 0n;
-                return liqA > liqB ? -1 : liqA < liqB ? 1 : 0;
-            });
+            // Once a reachable prefix has been dropped at the enqueue cap, no new intermediate prefixes
+            // can be queued, so only already-queued prefixes with a direct edge to tokenOut (nodeDist === 1)
+            // can finish a path.
+            if (truncated && nodeDist !== 1) {
+                continue;
+            }
 
-            for (const [neighbor] of sortedNeighbors) {
-                // small hot-path optimization: check length bounds before cloning array
+            const sortedNeighbors = this.getSortedNeighbors(node);
+            if (!sortedNeighbors) continue;
+
+            for (let nIdx = 0; nIdx < sortedNeighbors.length; nIdx++) {
+                const { neighbor, poolIds } = sortedNeighbors[nIdx];
+                if (truncated && neighbor !== tokenOut) {
+                    continue;
+                }
+                // Re-read maxDepth because discovering tokenOut switches results.length > 0 immediately
                 const maxDepth = results.length > 0 ? config.maxDepth : config.maxDepthFallback;
-                if (tokenPath.length + 1 > maxDepth) continue;
+                const remDist = distToTarget.get(neighbor);
+                if (remDist === undefined || tokenPath.length + 1 + remDist > maxDepth) {
+                    continue;
+                }
 
                 // no cycles
                 if (tokenPath.includes(neighbor)) continue;
+
+                // Same-pool re-entry pruning: skip outgoing edges whose candidate pools are all already
+                // forced-used earlier in this prefix (any expansion would fail isValidPath's unique-pool check).
+                let freeCount = 0;
+                let onlyFreePool: string | undefined;
+                for (let pIdx = 0; pIdx < poolIds.length; pIdx++) {
+                    const poolId = poolIds[pIdx];
+                    if (!forcedPools.includes(poolId)) {
+                        freeCount++;
+                        onlyFreePool = poolId;
+                        if (freeCount > 1) break;
+                    }
+                }
+                if (freeCount === 0) continue;
 
                 const newTokenPath = [...tokenPath, neighbor];
 
                 if (neighbor === tokenOut) {
                     if (!config.minDepth || newTokenPath.length >= config.minDepth) {
                         results.push(newTokenPath);
+                        if (results.length >= config.maxTokenPaths) {
+                            break;
+                        }
                     }
-                } else {
+                } else if (queue.length < config.maxQueue) {
+                    const nextForcedPools = freeCount === 1 ? [...forcedPools, onlyFreePool!] : forcedPools;
                     // push longer path into queue
-                    queue.push({ node: neighbor, tokenPath: newTokenPath });
+                    queue.push({ node: neighbor, tokenPath: newTokenPath, forcedPools: nextForcedPools });
+                } else {
+                    truncated = true;
+                    if (nodeDist !== 1) {
+                        break;
+                    }
                 }
             }
         }
 
-        return results;
+        return { tokenPaths: results, truncated };
     }
 
     private isValidPath({
@@ -673,14 +903,14 @@ export class PathGraph {
         minLimitThreshold: bigint,
         config: PathGraphTraversalConfig,
         signal?: AbortSignal,
+        deadlineMs?: number,
     ): PathSegment[][] {
+        const effectiveDeadlineMs = deadlineMs ?? config.deadlineMs;
         const validPaths: PathSegment[][] = [];
 
         for (const { pathSegmentsPerTokenPair, pathCandidateProps } of pathCandidates) {
-            // Check for abort periodically
-            if (signal?.aborted) {
-                throw new SorAbortError();
-            }
+            // Check for abort and wall-clock deadline periodically
+            checkSorAbort(signal, effectiveDeadlineMs);
 
             try {
                 const path = this.expandTokenPathWithRanks({

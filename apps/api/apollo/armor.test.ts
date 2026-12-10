@@ -2,7 +2,7 @@ import { ApolloServer } from '@apollo/server';
 import { getIntrospectionQuery } from 'graphql';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { schema } from '../gql/generated-schema-ast';
-import { apolloProtection } from './armor';
+import { apolloProtection, MAX_TOKENS, maxTokensForServer, SOR_PROXY_TOKEN_OVERHEAD } from './armor';
 
 // Each level adds two to the depth: 5 levels is depth 13, 6 is 15, 7 is 17.
 function nestedPoolTokens(levels: number): string {
@@ -127,5 +127,37 @@ describe('apolloProtection', () => {
             'GRAPHQL_VALIDATION_FAILED',
             /not configured to execute subscription/i,
         );
+    });
+
+    it('adds SOR_PROXY_TOKEN_OVERHEAD only for SOR_INSTANCE', async () => {
+        expect(maxTokensForServer()).toBe(MAX_TOKENS);
+        expect(maxTokensForServer({ SOR_INSTANCE: false })).toBe(MAX_TOKENS);
+        expect(maxTokensForServer({ SOR_INSTANCE: true })).toBe(MAX_TOKENS + SOR_PROXY_TOKEN_OVERHEAD);
+
+        const sorServer = new ApolloServer({
+            typeDefs: schema,
+            resolvers: { Query: { poolGetPoolsCount: () => 1 } },
+            ...apolloProtection({ SOR_INSTANCE: true }),
+        });
+        await sorServer.start();
+
+        try {
+            // 1,030 tokens: rejected by public API (1,000), accepted by SOR instance (1,100)
+            const overApiLimit = `{ ${'__typename '.repeat(1_028)} }`;
+            await expectRejected(overApiLimit, 'GRAPHQL_PARSE_FAILED', /1000 tokens/);
+
+            const sorOk = await sorServer.executeOperation({ query: overApiLimit });
+            if (sorOk.body.kind !== 'single') throw new Error('Expected a single result');
+            expect(sorOk.body.singleResult.errors).toBeUndefined();
+
+            // Above SOR instance ceiling (1,100 tokens): rejected as GRAPHQL_PARSE_FAILED
+            const overSorLimit = `{ ${'__typename '.repeat(MAX_TOKENS + SOR_PROXY_TOKEN_OVERHEAD + 5)} }`;
+            const sorRejected = await sorServer.executeOperation({ query: overSorLimit });
+            if (sorRejected.body.kind !== 'single') throw new Error('Expected a single result');
+            expect(sorRejected.http.status).toBe(400);
+            expect(sorRejected.body.singleResult.errors?.[0]?.extensions?.code).toBe('GRAPHQL_PARSE_FAILED');
+        } finally {
+            await sorServer.stop();
+        }
     });
 });

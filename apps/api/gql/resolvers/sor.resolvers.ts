@@ -1,44 +1,138 @@
 import { GqlSorGetSwapPaths, QuerySorGetSwapPathsArgs, Resolvers } from '../generated-schema';
+import { REQUEST_ABORTED_ERROR_CODE } from '../../apollo/error-logger';
 import { logger } from '../../../../modules/common/logger';
+import { SorAbortError, SorTraversalLimitError } from '../../../../modules/sor/errors';
 import { sorService } from '../../../../modules/sor/sor.service';
 import { normalizeSorPoolIds } from '../../../../modules/sor/utils/validation';
 import {
     ArgumentNode,
     ASTNode,
-    astFromValue,
     DocumentNode,
     FieldNode,
     FragmentDefinitionNode,
     GraphQLError,
+    GraphQLInputType,
     GraphQLResolveInfo,
+    isListType,
+    isNonNullType,
     Kind,
+    ListTypeNode,
+    NamedTypeNode,
     OperationTypeNode,
     print,
+    TypeNode,
+    VariableDefinitionNode,
     visit,
 } from 'graphql';
 import { env } from '../../../env';
 
-const TIMEOUT = 15_000;
+export const SOR_PROXY_TIMEOUT_MS = 15_000;
+export const SOR_COMPUTE_TIMEOUT_MS = 12_000;
+export const SLOW_SOR_QUOTE_THRESHOLD_MS = 2_000;
 
-const handleSorCall = async (args: QuerySorGetSwapPathsArgs, abortController: AbortController) => {
-    // Terminate after 15 seconds
-    const abortTimeout = setTimeout(() => {
-        abortController.abort();
-    }, TIMEOUT);
+const MAX_LOG_FIELD_CHARS = 80;
+
+function capLogField(value: unknown, maxChars: number = MAX_LOG_FIELD_CHARS): string {
+    const str = typeof value === 'string' ? value : String(value ?? '');
+    return str.length <= maxChars ? str : `${str.slice(0, maxChars)}…`;
+}
+
+function sorLogContext(
+    args: QuerySorGetSwapPathsArgs,
+    info: GraphQLResolveInfo | undefined,
+    durationMs: number,
+): Record<string, unknown> {
+    return {
+        chain: args.chain,
+        tokenIn: capLogField(args.tokenIn),
+        tokenOut: capLogField(args.tokenOut),
+        swapType: args.swapType,
+        swapAmount: capLogField(args.swapAmount),
+        poolIdsCount: args.poolIds?.length ?? 0,
+        considerPoolsWithHooks: args.considerPoolsWithHooks ?? null,
+        operationName: capLogField(info?.operation?.name?.value ?? 'anonymous'),
+        durationMs,
+    };
+}
+
+export const handleSorCall = async (
+    args: QuerySorGetSwapPathsArgs,
+    abortController: AbortController,
+    info?: GraphQLResolveInfo,
+    options?: { timeoutMs?: number; slowThresholdMs?: number },
+): Promise<GqlSorGetSwapPaths> => {
+    const timeoutMs = options?.timeoutMs ?? SOR_COMPUTE_TIMEOUT_MS;
+    const slowThresholdMs = options?.slowThresholdMs ?? SLOW_SOR_QUOTE_THRESHOLD_MS;
+    const startMs = performance.now();
+    const deadlineMs = startMs + timeoutMs;
+    let timedOut = false;
+    let abortTimeout: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
 
     try {
-        const response = await sorService.getSorSwapPaths(args, abortController.signal);
-        clearTimeout(abortTimeout);
+        if (abortController.signal.aborted) {
+            throw new SorAbortError('SOR request aborted', 'aborted');
+        }
+
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+            onAbort = () => {
+                reject(
+                    timedOut
+                        ? new SorAbortError('SOR computation deadline exceeded', 'timeout')
+                        : new SorAbortError('SOR request aborted', 'aborted'),
+                );
+            };
+            abortController.signal.addEventListener('abort', onAbort, { once: true });
+        });
+
+        // Terminate after SOR_COMPUTE_TIMEOUT_MS (below API proxy timeout so SOR fails cleanly first)
+        abortTimeout = setTimeout(() => {
+            timedOut = true;
+            abortController.abort();
+        }, timeoutMs);
+
+        const response = await Promise.race([
+            sorService.getSorSwapPaths(args, abortController.signal, deadlineMs),
+            abortPromise,
+        ]);
+        const durationMs = Math.round(performance.now() - startMs);
+        if (durationMs >= slowThresholdMs) {
+            logger.warn('Slow SOR quote', sorLogContext(args, info, durationMs));
+        }
         return response;
     } catch (error: any) {
-        clearTimeout(abortTimeout);
         if (error instanceof GraphQLError) {
             throw error;
         }
-        if (error.name === 'SorAbortError') {
-            throw new Error(`SOR Request aborted: The operation timed out after ${TIMEOUT / 1000} seconds.`);
-        } else {
-            throw new Error('SOR Request aborted: The operation was cancelled.');
+        const durationMs = Math.round(performance.now() - startMs);
+        const isTimeout = timedOut || (error instanceof SorAbortError && error.reason === 'timeout');
+        if (isTimeout) {
+            logger.warn('SOR request timed out', sorLogContext(args, info, durationMs));
+            throw new Error(`SOR Request aborted: The operation timed out after ${timeoutMs / 1000} seconds.`);
+        }
+        const isClientAbort =
+            error instanceof SorAbortError || error?.name === 'AbortError' || abortController.signal.aborted;
+        if (isClientAbort) {
+            logger.debug('SOR request aborted', sorLogContext(args, info, durationMs));
+            throw new GraphQLError('SOR Request aborted: The operation was cancelled.', {
+                extensions: { code: REQUEST_ABORTED_ERROR_CODE },
+            });
+        }
+        if (error instanceof SorTraversalLimitError) {
+            logger.warn('SOR search budget exceeded', sorLogContext(args, info, durationMs));
+            throw new Error('SOR Request aborted: Search budget exceeded.');
+        }
+        logger.warn('SOR request failed', {
+            ...sorLogContext(args, info, durationMs),
+            err: error,
+        });
+        throw new Error('SOR Request aborted: The operation was cancelled.');
+    } finally {
+        if (abortTimeout !== undefined) {
+            clearTimeout(abortTimeout);
+        }
+        if (onAbort) {
+            abortController.signal.removeEventListener('abort', onAbort);
         }
     }
 };
@@ -79,10 +173,34 @@ const stripAliases = <T extends ASTNode>(node: T): T =>
         Field: { leave: (field) => (field.alias ? { ...field, alias: undefined } : undefined) },
     });
 
+function typeNodeFromGraphQLType(type: GraphQLInputType): TypeNode {
+    if (isNonNullType(type)) {
+        return {
+            kind: Kind.NON_NULL_TYPE,
+            type: typeNodeFromGraphQLType(type.ofType) as NamedTypeNode | ListTypeNode,
+        };
+    }
+    if (isListType(type)) {
+        return {
+            kind: Kind.LIST_TYPE,
+            type: typeNodeFromGraphQLType(type.ofType),
+        };
+    }
+    return {
+        kind: Kind.NAMED_TYPE,
+        name: { kind: Kind.NAME, value: type.name },
+    };
+}
+
 /**
- * The request forwarded to the SOR instance: only this field, with the client's selection, the
- * arguments as literals, and just the fragments and variables that selection uses. Aliases are
- * removed so the response keys are field names, which the API resolves the client's selection against.
+ * The request forwarded to the SOR instance: only this field, with the client's selection,
+ * canonical GraphQL variables for the field arguments (keeping the SOR documentStore compact),
+ * and just the fragments and variables that selection uses. Aliases are removed so the response
+ * keys are field names, which the API resolves the client's selection against.
+ *
+ * The SOR instance reserves `SOR_PROXY_TOKEN_OVERHEAD` parser tokens above `MAX_TOKENS`
+ * (`maxTokensForServer`) so rewriting near-limit queries with generated variable declarations
+ * stays within the upstream token budget.
  */
 export function sorProxyRequest(
     info: GraphQLResolveInfo,
@@ -113,13 +231,37 @@ export function sorProxyRequest(
         });
     }
 
+    const variables: Record<string, unknown> = Object.fromEntries(
+        [...usedVariables].map((name) => [name, info.variableValues[name]]),
+    );
+    const variableDefinitions: VariableDefinitionNode[] = (info.operation.variableDefinitions ?? []).filter(
+        (definition) => usedVariables.has(definition.variable.name.value),
+    );
+    const claimedVariables = new Set<string>(usedVariables);
     const argumentNodes: ArgumentNode[] = [];
+
     for (const argument of info.parentType.getFields()[info.fieldName].args) {
         if (!(argument.name in args)) continue;
-        const value = astFromValue((args as Record<string, unknown>)[argument.name], argument.type);
-        if (value) {
-            argumentNodes.push({ kind: Kind.ARGUMENT, name: { kind: Kind.NAME, value: argument.name }, value });
+        const value = (args as Record<string, unknown>)[argument.name];
+        if (value === undefined) continue;
+
+        let varName = argument.name;
+        while (claimedVariables.has(varName)) {
+            varName = `__sor_${varName}`;
         }
+        claimedVariables.add(varName);
+
+        variableDefinitions.push({
+            kind: Kind.VARIABLE_DEFINITION,
+            variable: { kind: Kind.VARIABLE, name: { kind: Kind.NAME, value: varName } },
+            type: typeNodeFromGraphQLType(argument.type),
+        });
+        argumentNodes.push({
+            kind: Kind.ARGUMENT,
+            name: { kind: Kind.NAME, value: argument.name },
+            value: { kind: Kind.VARIABLE, name: { kind: Kind.NAME, value: varName } },
+        });
+        variables[varName] = value;
     }
 
     const field: FieldNode = {
@@ -135,9 +277,7 @@ export function sorProxyRequest(
                 kind: Kind.OPERATION_DEFINITION,
                 operation: OperationTypeNode.QUERY,
                 name: { kind: Kind.NAME, value: 'SorProxy' },
-                variableDefinitions: (info.operation.variableDefinitions ?? []).filter((definition) =>
-                    usedVariables.has(definition.variable.name.value),
-                ),
+                variableDefinitions,
                 selectionSet: { kind: Kind.SELECTION_SET, selections: [field] },
             },
             ...[...fragments.values()].map(stripAliases),
@@ -146,7 +286,7 @@ export function sorProxyRequest(
 
     return {
         query: print(document),
-        variables: Object.fromEntries([...usedVariables].map((name) => [name, info.variableValues[name]])),
+        variables,
     };
 }
 
@@ -155,12 +295,14 @@ export async function proxySorRequest(
     args: QuerySorGetSwapPathsArgs,
     info: GraphQLResolveInfo,
     abortController: AbortController,
+    timeoutMs: number = SOR_PROXY_TIMEOUT_MS,
 ): Promise<GqlSorGetSwapPaths> {
+    const startMs = performance.now();
     let timedOut = false;
     const timeout = setTimeout(() => {
         timedOut = true;
         abortController.abort();
-    }, TIMEOUT);
+    }, timeoutMs);
 
     try {
         const { query, variables } = sorProxyRequest(info, args);
@@ -175,18 +317,39 @@ export async function proxySorRequest(
 
         const responseData = (await response.json()) as {
             data?: { sorGetSwapPaths: GqlSorGetSwapPaths };
-            errors?: { message: string }[];
+            errors?: { message: string; extensions?: { code?: string } }[];
         };
 
         if (responseData.errors || !responseData.data) {
-            const error = responseData.errors?.map((e) => e.message).join(';') ?? 'no data';
+            const errors = responseData.errors ?? [];
+            const error = errors.map((e) => e.message).join(';') || 'no data';
+            if (
+                errors.length > 0 &&
+                errors.every(
+                    (e) =>
+                        e.extensions?.code === 'BAD_USER_INPUT' || e.extensions?.code === 'GRAPHQL_VALIDATION_FAILED',
+                )
+            ) {
+                throw new GraphQLError(error, {
+                    extensions: { code: 'BAD_USER_INPUT', http: { status: 400 } },
+                });
+            }
             throw new Error(`Request failed: ${error}`);
         }
 
         return responseData.data.sorGetSwapPaths;
     } catch (error) {
         if (timedOut) {
-            throw new Error(`Request aborted: The operation timed out after ${TIMEOUT / 1000} seconds.`);
+            const durationMs = Math.round(performance.now() - startMs);
+            logger.warn('SOR proxy request timed out', sorLogContext(args, info, durationMs));
+            throw new Error(`Request aborted: The operation timed out after ${timeoutMs / 1000} seconds.`);
+        }
+        if (abortController.signal.aborted) {
+            const durationMs = Math.round(performance.now() - startMs);
+            logger.debug('SOR proxy request aborted', sorLogContext(args, info, durationMs));
+            throw new GraphQLError('Request aborted: The operation was cancelled.', {
+                extensions: { code: REQUEST_ABORTED_ERROR_CODE },
+            });
         }
         throw error;
     } finally {
@@ -201,17 +364,32 @@ const balancerSdkResolvers: Resolvers = {
             const normalizedArgs: QuerySorGetSwapPathsArgs =
                 normalizedPoolIds === args.poolIds ? args : { ...args, poolIds: normalizedPoolIds };
 
-            // Create AbortSignal from request
+            // Abort when the client disconnects before the HTTP response finishes
             const abortController = new AbortController();
-            context.req.on('close', () => {
+            const res = context.res;
+            const onClose = () => {
+                if (!res?.writableFinished) {
+                    abortController.abort();
+                }
+            };
+            const alreadyDisconnected = Boolean((res?.closed || res?.destroyed) && !res?.writableFinished);
+            if (alreadyDisconnected) {
                 abortController.abort();
-            });
-
-            if (!proxyUrl) {
-                return handleSorCall(normalizedArgs, abortController);
+            } else {
+                res?.on('close', onClose);
             }
 
-            return proxySorRequest(proxyUrl, normalizedArgs, info, abortController);
+            try {
+                if (!proxyUrl) {
+                    return await handleSorCall(normalizedArgs, abortController, info);
+                }
+
+                return await proxySorRequest(proxyUrl, normalizedArgs, info, abortController);
+            } finally {
+                if (!alreadyDisconnected) {
+                    res?.off?.('close', onClose);
+                }
+            }
         },
     },
 };

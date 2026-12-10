@@ -138,9 +138,13 @@ function recordReferencedVariables(
     }
 }
 
-const casedQueryParams = (query: string, variables?: Record<string, unknown>): string => {
+const casedQueryParams = (
+    query: string,
+    variables?: Record<string, unknown>,
+    maxTokens: number = MAX_TOKENS,
+): string => {
     // Parse the query into an AST
-    const ast = parse(query, { maxTokens: MAX_TOKENS });
+    const ast = parse(query, { maxTokens });
     const variableFields = new Map<string, string>();
 
     // Visit each node in the AST
@@ -295,53 +299,60 @@ function hasGetGraphQlOperationParams(url: string): boolean {
  * @param res The response object
  * @param next The next function
  */
-export async function lowerCaseMiddleware(req: Request, res: Response, next: NextFunction) {
-    if (req.method === 'GET' && hasGetGraphQlOperationParams(req.url)) {
-        res.setHeader('Allow', 'POST');
-        res.status(405).json({
-            errors: [
-                {
-                    message: 'GraphQL operations must use POST',
-                    extensions: { code: 'METHOD_NOT_ALLOWED' },
-                },
-            ],
-        });
-        return;
-    }
-
-    json()(req, res, (err) => {
-        if (err) {
-            return next(err);
+export function createLowerCaseMiddleware(maxTokens: number = MAX_TOKENS) {
+    return async function lowerCaseMiddleware(req: Request, res: Response, next: NextFunction) {
+        if (req.method === 'GET' && hasGetGraphQlOperationParams(req.url)) {
+            res.setHeader('Allow', 'POST');
+            res.status(405).json({
+                errors: [
+                    {
+                        message: 'GraphQL operations must use POST',
+                        extensions: { code: 'METHOD_NOT_ALLOWED' },
+                    },
+                ],
+            });
+            return;
         }
 
-        if (req.method === 'POST' && req.is('application/json') && req.body) {
-            try {
-                const { query, variables } = req.body;
-
-                if (variables && typeof variables === 'object') {
-                    convertLetterCase(variables);
-                }
-
-                if (typeof query === 'string') {
-                    // Replacing the original query with the lowercase one
-                    req.body.query = casedQueryParams(
-                        query,
-                        variables && typeof variables === 'object' && !Array.isArray(variables) ? variables : undefined,
-                    );
-                }
-            } catch (error) {
-                if (error instanceof InvalidAddressError || error instanceof VariablesDepthError) {
-                    res.status(400).json({ errors: [{ message: error.message, extensions: error.extensions }] });
-                    return;
-                }
-                // A syntax error: leave the query as sent, so Apollo answers with GRAPHQL_PARSE_FAILED.
-                if (error instanceof GraphQLError) {
-                    return next();
-                }
-                return next(error);
+        json()(req, res, (err) => {
+            if (err) {
+                return next(err);
             }
-        }
 
-        next();
-    });
+            if (req.method === 'POST' && req.is('application/json') && req.body) {
+                try {
+                    const { query, variables } = req.body;
+
+                    if (variables && typeof variables === 'object') {
+                        convertLetterCase(variables);
+                    }
+
+                    if (typeof query === 'string') {
+                        // Replacing the original query with the lowercase one
+                        req.body.query = casedQueryParams(
+                            query,
+                            variables && typeof variables === 'object' && !Array.isArray(variables)
+                                ? variables
+                                : undefined,
+                            maxTokens,
+                        );
+                    }
+                } catch (error) {
+                    if (error instanceof InvalidAddressError || error instanceof VariablesDepthError) {
+                        res.status(400).json({ errors: [{ message: error.message, extensions: error.extensions }] });
+                        return;
+                    }
+                    // A syntax error: leave the query as sent, so Apollo answers with GRAPHQL_PARSE_FAILED.
+                    if (error instanceof GraphQLError) {
+                        return next();
+                    }
+                    return next(error);
+                }
+            }
+
+            next();
+        });
+    };
 }
+
+export const lowerCaseMiddleware = createLowerCaseMiddleware();

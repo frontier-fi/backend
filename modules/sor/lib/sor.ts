@@ -2,13 +2,13 @@ import { SwapKind, Token } from '@frontier-fi/maths';
 
 import { Router } from './router';
 import { DEFAULT_MAX_DEPTH, DEFAULT_MAX_DEPTH_FALLBACK } from './pathGraph/pathGraph';
-import { SorAbortError } from '../errors';
+import { checkSorAbort, SorTraversalLimitError } from '../errors';
 import { PrismaPoolAndHookWithDynamic } from '../../../prisma/prisma-types';
 import { computeStableAmp, StableData } from '../../pool/subgraph-pool';
 import { checkInputs, isLiquidityManagement } from './utils/helpers';
 import { BasePool } from './basePool';
 import { SorSwapOptions } from './types';
-import { PathWithAmount } from './path';
+import { PathLocal, PathWithAmount } from './path';
 import { BufferPool, GyroECLPPool, StablePoolV3, WeightedPoolV3 } from './poolsV3';
 import { BufferPoolData } from '../utils/data';
 import { logger } from '../../common/logger';
@@ -31,11 +31,12 @@ export class SOR {
         tokenPrices: Map<string, number>,
         swapOptions?: Omit<SorSwapOptions, 'graphTraversalConfig.poolIdsToInclude'>,
         signal?: AbortSignal,
+        deadlineMs?: number,
     ): Promise<PathWithAmount[] | null> {
-        // Check if already aborted
-        if (signal?.aborted) {
-            throw new SorAbortError();
-        }
+        const effectiveDeadlineMs = deadlineMs ?? swapOptions?.graphTraversalConfig?.deadlineMs;
+
+        // Check if already aborted or past wall-clock deadline
+        checkSorAbort(signal, effectiveDeadlineMs);
 
         const checkedSwapAmount = checkInputs(tokenIn, tokenOut, swapKind, swapAmountEvm);
 
@@ -46,9 +47,7 @@ export class SOR {
 
         for (const prismaPool of prismaPools) {
             // Check for abort periodically
-            if (signal?.aborted) {
-                throw new SorAbortError();
-            }
+            checkSorAbort(signal, effectiveDeadlineMs);
 
             if (prismaPool.protocolVersion !== 3) {
                 continue;
@@ -112,6 +111,7 @@ export class SOR {
 
         if (protocolVersion === 3) {
             for (const bufferPool of bufferPools) {
+                checkSorAbort(signal, effectiveDeadlineMs);
                 const stateKey = `${bufferPool.unwrapRate}:${bufferPool.mainToken.balance}:${bufferPool.underlyingToken.balance}:${bufferPool.maxDeposit}:${bufferPool.maxWithdraw}:${bufferPool.minWrapAmount ?? ''}`;
                 const cached = this.bufferPoolCache.get(bufferPool);
                 if (cached && cached.stateKey === stateKey) {
@@ -125,37 +125,52 @@ export class SOR {
         }
 
         // Check for abort before starting router
-        if (signal?.aborted) {
-            throw new SorAbortError();
-        }
+        checkSorAbort(signal, effectiveDeadlineMs);
 
         const router = new Router();
 
-        const candidatePaths = router.getCandidatePaths(
-            tokenIn,
-            tokenOut,
-            basePools,
-            checkedSwapAmount,
-            swapKind,
-            protocolVersion === 3,
-            tokenPrices,
-            swapOptions?.graphTraversalConfig,
-            signal,
-        );
+        let traversalLimitError: SorTraversalLimitError | undefined;
+        let traversalTruncated = false;
+
+        let candidatePaths: PathLocal[] = [];
+        try {
+            candidatePaths = router.getCandidatePaths(
+                tokenIn,
+                tokenOut,
+                basePools,
+                checkedSwapAmount,
+                swapKind,
+                protocolVersion === 3,
+                tokenPrices,
+                swapOptions?.graphTraversalConfig,
+                signal,
+                true,
+                effectiveDeadlineMs,
+            );
+            traversalTruncated = traversalTruncated || router.wasLastSearchTruncated;
+        } catch (err) {
+            if (err instanceof SorTraversalLimitError) {
+                traversalLimitError = err;
+                traversalTruncated = true;
+            } else {
+                throw err;
+            }
+        }
 
         let bestPaths: PathWithAmount[] | null = null;
         if (candidatePaths.length > 0) {
             // Check for abort before getBestPaths
-            if (signal?.aborted) {
-                throw new SorAbortError();
-            }
+            checkSorAbort(signal, effectiveDeadlineMs);
 
             bestPaths = router.getBestPaths(
                 candidatePaths,
                 swapKind,
                 checkedSwapAmount,
                 swapOptions?.minSplitBenefitBps,
+                signal,
+                effectiveDeadlineMs,
             );
+            checkSorAbort(signal, effectiveDeadlineMs);
         }
 
         // Retry traversal with maxDepthFallback on the already-built graph if shallow paths were found by BFS
@@ -163,76 +178,105 @@ export class SOR {
         const maxDepth = swapOptions?.graphTraversalConfig?.maxDepth ?? DEFAULT_MAX_DEPTH;
         const maxDepthFallback = swapOptions?.graphTraversalConfig?.maxDepthFallback ?? DEFAULT_MAX_DEPTH_FALLBACK;
         if (!bestPaths && candidatePaths.length > 0 && maxDepthFallback > maxDepth) {
-            if (signal?.aborted) {
-                throw new SorAbortError();
-            }
-            const fallbackCandidates = router.getCandidatePaths(
-                tokenIn,
-                tokenOut,
-                basePools,
-                checkedSwapAmount,
-                swapKind,
-                protocolVersion === 3,
-                tokenPrices,
-                {
-                    ...swapOptions?.graphTraversalConfig,
-                    minDepth: maxDepth + 1,
-                    maxDepth: maxDepthFallback,
-                    maxDepthFallback,
-                },
-                signal,
-                false,
-            );
-            if (fallbackCandidates.length > 0) {
-                if (signal?.aborted) {
-                    throw new SorAbortError();
+            checkSorAbort(signal, effectiveDeadlineMs);
+            let fallbackCandidates: PathLocal[] = [];
+            try {
+                fallbackCandidates = router.getCandidatePaths(
+                    tokenIn,
+                    tokenOut,
+                    basePools,
+                    checkedSwapAmount,
+                    swapKind,
+                    protocolVersion === 3,
+                    tokenPrices,
+                    {
+                        ...swapOptions?.graphTraversalConfig,
+                        minDepth: maxDepth + 1,
+                        maxDepth: maxDepthFallback,
+                        maxDepthFallback,
+                    },
+                    signal,
+                    false,
+                    effectiveDeadlineMs,
+                );
+                traversalTruncated = traversalTruncated || router.wasLastSearchTruncated;
+            } catch (err) {
+                if (err instanceof SorTraversalLimitError) {
+                    traversalLimitError = traversalLimitError ?? err;
+                    traversalTruncated = true;
+                } else {
+                    throw err;
                 }
+            }
+            if (fallbackCandidates.length > 0) {
+                checkSorAbort(signal, effectiveDeadlineMs);
                 bestPaths = router.getBestPaths(
                     fallbackCandidates,
                     swapKind,
                     checkedSwapAmount,
                     swapOptions?.minSplitBenefitBps,
+                    signal,
+                    effectiveDeadlineMs,
                 );
+                checkSorAbort(signal, effectiveDeadlineMs);
             }
         }
 
         // If no route succeeded at the default 10% single-path threshold (e.g. a primary buffer path capped at 96%
         // needs a <10% capacity partner detour), retry with minSwapAmountRatio: 0 so small partner paths are included.
         if (!bestPaths && swapOptions?.graphTraversalConfig?.minSwapAmountRatio === undefined) {
-            if (signal?.aborted) {
-                throw new SorAbortError();
-            }
-            const lowRatioCandidates = router.getCandidatePaths(
-                tokenIn,
-                tokenOut,
-                basePools,
-                checkedSwapAmount,
-                swapKind,
-                protocolVersion === 3,
-                tokenPrices,
-                {
-                    ...swapOptions?.graphTraversalConfig,
-                    maxDepth: maxDepthFallback,
-                    maxDepthFallback,
-                    minSwapAmountRatio: 0,
-                },
-                signal,
-                true,
-            );
-            if (lowRatioCandidates.length > 0) {
-                if (signal?.aborted) {
-                    throw new SorAbortError();
+            checkSorAbort(signal, effectiveDeadlineMs);
+            let lowRatioCandidates: PathLocal[] = [];
+            try {
+                lowRatioCandidates = router.getCandidatePaths(
+                    tokenIn,
+                    tokenOut,
+                    basePools,
+                    checkedSwapAmount,
+                    swapKind,
+                    protocolVersion === 3,
+                    tokenPrices,
+                    {
+                        ...swapOptions?.graphTraversalConfig,
+                        maxDepth: maxDepthFallback,
+                        maxDepthFallback,
+                        minSwapAmountRatio: 0,
+                    },
+                    signal,
+                    true,
+                    effectiveDeadlineMs,
+                );
+                traversalTruncated = traversalTruncated || router.wasLastSearchTruncated;
+            } catch (err) {
+                if (err instanceof SorTraversalLimitError) {
+                    traversalLimitError = traversalLimitError ?? err;
+                    traversalTruncated = true;
+                } else {
+                    throw err;
                 }
+            }
+            if (lowRatioCandidates.length > 0) {
+                checkSorAbort(signal, effectiveDeadlineMs);
                 bestPaths = router.getBestPaths(
                     lowRatioCandidates,
                     swapKind,
                     checkedSwapAmount,
                     swapOptions?.minSplitBenefitBps,
+                    signal,
+                    effectiveDeadlineMs,
                 );
+                checkSorAbort(signal, effectiveDeadlineMs);
             }
         }
 
-        if (!bestPaths) return null;
+        checkSorAbort(signal, effectiveDeadlineMs);
+
+        if (!bestPaths) {
+            if (traversalLimitError || traversalTruncated) {
+                throw traversalLimitError ?? new SorTraversalLimitError();
+            }
+            return null;
+        }
 
         return bestPaths;
     }
