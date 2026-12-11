@@ -61,9 +61,9 @@ describe('PricingRepository.updatePrices logoURI backfill', () => {
                 {
                     address: usdcAddress,
                     chain: Chain.MAINNET,
-                    logoURI: 'https://raw.githubusercontent.com/frontier-fi/tokenlists/main/usdc.png',
+                    logoURI: 'https://raw.githubusercontent.com/frontier-fi/metadata/main/tokens/images/usdc.png',
                     currentPrice: 1,
-                    types: ['WHITE_LISTED'],
+                    types: [],
                 },
             ],
         );

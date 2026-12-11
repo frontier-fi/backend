@@ -9,7 +9,6 @@ import { logger } from '../../common/logger';
 import config from '../../../config';
 
 const ERC20_HEADERS_CHUNK_SIZE = 50;
-const LEGACY_TOKENLIST_LOGO_PREFIX = 'https://raw.githubusercontent.com/frontier-fi/tokenlists/';
 
 export interface TokenOverride {
     name?: string;
@@ -275,7 +274,6 @@ export async function syncTokenContentData(chains: Chain[], filterAddresses?: st
  * Reconciles declarative override state on full sync:
  * - Clears stale CoinGecko IDs from ERC4626 tokens unless explicitly overridden with a string coingeckoId
  * - Resets excludedFromCoingecko for tokens no longer explicitly excluded via `coingeckoId: null`
- * - Clears legacy frontier-fi/tokenlists logo URIs so CoinGecko-backed tokens can backfill cleanly
  */
 async function reconcileChainTokenOverrides(
     chains: Chain[],
@@ -309,13 +307,6 @@ async function reconcileChainTokenOverrides(
                     ...(explicitNullCoingeckoIds.length > 0 ? { address: { notIn: explicitNullCoingeckoIds } } : {}),
                 },
                 data: { excludedFromCoingecko: false },
-            }),
-            prisma.prismaToken.updateMany({
-                where: {
-                    chain,
-                    logoURI: { startsWith: LEGACY_TOKENLIST_LOGO_PREFIX },
-                },
-                data: { logoURI: null },
             }),
         ]);
     }

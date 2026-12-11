@@ -216,13 +216,7 @@ export class TokenService {
 
         const tokens = dbTokens
             .map((token) => ({ ...token, types: typesMap[`${token.chain}-${token.address}`] || [] }))
-            .filter(
-                (token) =>
-                    // Always include WHITE_LISTED
-                    token.types.includes('WHITE_LISTED') ||
-                    // Exclude BPT tokens
-                    !token.types.includes('BPT'),
-            )
+            .filter((token) => !token.types.includes('BPT'))
             .filter((token) => types.every((type) => token.types.includes(type)));
 
         // Use once prisma is setup with relationJoins, otherwise fails with too many bindings
