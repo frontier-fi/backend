@@ -215,8 +215,8 @@ describe('TokenService single-flight and cache consolidation', () => {
             symbol: 'TKN',
             name: 'Token',
         });
-        let types: Array<{ chain: 'SEPOLIA'; tokenAddress: string; type: 'WHITE_LISTED' }> = [
-            { chain: 'SEPOLIA', tokenAddress: token.address, type: 'WHITE_LISTED' },
+        let types: Array<{ chain: 'SEPOLIA'; tokenAddress: string; type: 'BLOCKED_V3' }> = [
+            { chain: 'SEPOLIA', tokenAddress: token.address, type: 'BLOCKED_V3' },
         ];
 
         vi.spyOn(prisma.prismaToken, 'findMany').mockResolvedValue([token]);
@@ -229,9 +229,9 @@ describe('TokenService single-flight and cache consolidation', () => {
         }) as any);
 
         const before = await service.getTokenDefinitions({ chains: ['SEPOLIA'] });
-        expect(before[0].types).toEqual(['WHITE_LISTED']);
+        expect(before[0].types).toEqual(['BLOCKED_V3']);
 
-        await service.deleteTokenType({ tokenAddress: token.address, type: 'WHITE_LISTED' }, 'SEPOLIA');
+        await service.deleteTokenType({ tokenAddress: token.address, type: 'BLOCKED_V3' }, 'SEPOLIA');
         expect(deleteSpy).toHaveBeenCalledTimes(1);
 
         const after = await service.getTokenDefinitions({ chains: ['SEPOLIA'] });

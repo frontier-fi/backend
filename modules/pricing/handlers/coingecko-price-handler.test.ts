@@ -214,7 +214,7 @@ describe('CoingeckoPriceHandler', () => {
             {
                 address: '0xbal-curated',
                 chain: Chain.BASE,
-                logoURI: 'https://raw.githubusercontent.com/frontier-fi/tokenlists/main/bal.png',
+                logoURI: 'https://raw.githubusercontent.com/frontier-fi/metadata/main/tokens/images/bal.png',
                 coingeckoTokenId: 'balancer',
                 excludedFromCoingecko: false,
                 types: [],
