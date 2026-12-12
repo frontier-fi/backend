@@ -195,7 +195,7 @@ describe('syncTokenContentData', () => {
         );
     });
 
-    it('applies explicit coingeckoId: null exclusion and reconciles stale ERC4626 IDs, removed exclusions, and legacy tokenlist logos on full sync', async () => {
+    it('applies explicit coingeckoId: null exclusion and reconciles stale ERC4626 IDs and removed exclusions on full sync', async () => {
         const excludedAddress = '0x0000000000000000000000000000000000000001';
         const explicitErc4626Address = '0xd11c452fc99cf405034ee446803b6f6c1f6d5ed8';
         stubMetadataFetch({
@@ -243,13 +243,6 @@ describe('syncTokenContentData', () => {
                 address: { notIn: [excludedAddress] },
             },
             data: { excludedFromCoingecko: false },
-        });
-        expect(mockTokenUpdateMany).toHaveBeenCalledWith({
-            where: {
-                chain: Chain.MAINNET,
-                logoURI: { startsWith: 'https://raw.githubusercontent.com/frontier-fi/tokenlists/' },
-            },
-            data: { logoURI: null },
         });
     });
 

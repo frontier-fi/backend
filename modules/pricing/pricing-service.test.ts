@@ -313,11 +313,11 @@ describe('PricingService.updatePricesForChains', () => {
             {
                 address: usdcAddress,
                 chain: Chain.MAINNET,
-                logoURI: 'https://raw.githubusercontent.com/frontier-fi/tokenlists/main/usdc.png',
+                logoURI: 'https://raw.githubusercontent.com/frontier-fi/metadata/main/tokens/images/usdc.png',
                 coingeckoTokenId: 'usd-coin',
                 currentPrice: 1,
                 pricedBy: 'CoingeckoPriceHandlerService',
-                types: ['WHITE_LISTED'],
+                types: [],
             },
         ]);
         getMarketDataForTokenIds.mockResolvedValueOnce([
@@ -403,11 +403,11 @@ describe('PricingService.updatePricesForChains', () => {
             {
                 address: usdcAddress,
                 chain: Chain.MAINNET,
-                logoURI: 'https://raw.githubusercontent.com/frontier-fi/tokenlists/main/usdc.png',
+                logoURI: 'https://raw.githubusercontent.com/frontier-fi/metadata/main/tokens/images/usdc.png',
                 coingeckoTokenId: 'usd-coin',
                 currentPrice: 1,
                 pricedBy: 'CoingeckoPriceHandlerService',
-                types: ['WHITE_LISTED'],
+                types: [],
             },
         ]);
 
