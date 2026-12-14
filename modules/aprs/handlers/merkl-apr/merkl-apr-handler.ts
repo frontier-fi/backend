@@ -37,6 +37,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 const MAX_RETRY_AFTER_MS = 10_000;
+const FRONTIER_VAULT_FORWARDING_TYPE = 'FRONTIER_VAULT_FORWARDING';
 
 // Merkl uses mainProtocolId='frontier' for Frontier pool campaigns; token campaigns below do not depend on the protocol.
 const opportunityUrl = (chainId: number, page: number) =>
@@ -85,6 +86,7 @@ interface MerklCampaignParams {
 interface MerklCampaign {
     id?: string;
     campaignId?: string;
+    type?: string;
     parentCampaignId?: string | null;
     childCampaignIds?: string[];
     rewardToken?: MerklTokenInfo;
@@ -268,6 +270,31 @@ function setCachedEntry(url: string, entry: CacheEntry, currentTime: number): vo
     responseCache.set(url, entry);
 }
 
+function isForwardingOpportunityType(type?: string): boolean {
+    return Boolean(type && type.endsWith('_FORWARDING'));
+}
+
+function isFrontierVaultForwardingOpportunity(opportunity: MerklOpportunity): boolean {
+    if (opportunity.type === FRONTIER_VAULT_FORWARDING_TYPE) {
+        return true;
+    }
+    const campaigns = opportunity.campaigns ?? [];
+    return (
+        !opportunity.type &&
+        campaigns.length > 0 &&
+        campaigns.every((campaign) => campaign.type === FRONTIER_VAULT_FORWARDING_TYPE)
+    );
+}
+
+function isForeignForwardingOpportunity(opportunity: MerklOpportunity): boolean {
+    if (isForwardingOpportunityType(opportunity.type) && opportunity.type !== FRONTIER_VAULT_FORWARDING_TYPE) {
+        return true;
+    }
+    return (opportunity.campaigns ?? []).some(
+        (campaign) => isForwardingOpportunityType(campaign.type) && campaign.type !== FRONTIER_VAULT_FORWARDING_TYPE,
+    );
+}
+
 export class MerklAprHandler implements AprHandler {
     private readonly now: () => number;
     private readonly sleep: (ms: number) => Promise<void>;
@@ -316,6 +343,31 @@ export class MerklAprHandler implements AprHandler {
             result.push(opportunity);
         }
         return result;
+    }
+
+    /**
+     * Selects token-level opportunities applicable to Frontier LPs.
+     * Merkl forwards wrapper (`ERC20LOGPROCESSOR`) rewards into per-protocol `*_FORWARDING` child
+     * opportunities sharing the same `explorerAddress`. Foreign `*_FORWARDING` opportunities (such as
+     * `BALANCER_SINGLETON_FORWARDING`) do not apply to Frontier LPs, and when `FRONTIER_VAULT_FORWARDING`
+     * is present it supersedes the parent `ERC20LOGPROCESSOR` to avoid double-counting and broken
+     * parent dust-TVL APRs.
+     */
+    private selectTokenOpportunities(
+        opportunities: MerklOpportunity[],
+        chainId: number,
+        tokenAddress: string,
+    ): MerklOpportunity[] {
+        const eligible = this.deduplicateOpportunities(this.filterPublicOpportunities(opportunities)).filter(
+            (opportunity) =>
+                opportunity.chainId === chainId &&
+                Boolean(opportunity.explorerAddress) &&
+                addressesMatch(tokenAddress, opportunity.explorerAddress!) &&
+                !isForeignForwardingOpportunity(opportunity),
+        );
+
+        const frontierForwarding = eligible.filter(isFrontierVaultForwardingOpportunity);
+        return frontierForwarding.length > 0 ? frontierForwarding : eligible;
     }
 
     private extractRewardToken(
@@ -478,7 +530,7 @@ export class MerklAprHandler implements AprHandler {
             batch.forEach((tokenAddress, index) => {
                 byAddress.set(
                     tokenAddress,
-                    this.deduplicateOpportunities(this.filterPublicOpportunities(batchResponses[index])),
+                    this.selectTokenOpportunities(batchResponses[index], chainId, tokenAddress),
                 );
             });
             if (i + TOKEN_BATCH_SIZE < tokenAddresses.length && this.batchDelayMs > 0) {
@@ -638,23 +690,13 @@ export class MerklAprHandler implements AprHandler {
                 }
 
                 const tokenAddress = token.address.toLowerCase();
-                const directOpportunities = (directOppsByToken.get(tokenAddress) ?? []).filter(
-                    (opportunity) =>
-                        opportunity.chainId === chainId &&
-                        Boolean(opportunity.explorerAddress) &&
-                        addressesMatch(tokenAddress, opportunity.explorerAddress!),
-                );
+                const directOpportunities = directOppsByToken.get(tokenAddress) ?? [];
 
                 let matchedOpportunities = directOpportunities;
                 if (matchedOpportunities.length === 0) {
                     const mappedAToken = aaveTokenMappings.get(tokenAddress);
                     if (mappedAToken) {
-                        matchedOpportunities = (fallbackOppsByAToken.get(mappedAToken) ?? []).filter(
-                            (opportunity) =>
-                                opportunity.chainId === chainId &&
-                                Boolean(opportunity.explorerAddress) &&
-                                addressesMatch(mappedAToken, opportunity.explorerAddress!),
-                        );
+                        matchedOpportunities = fallbackOppsByAToken.get(mappedAToken) ?? [];
                     }
                 }
 
