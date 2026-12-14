@@ -167,6 +167,7 @@ type Opportunity = {
     campaigns?: {
         id?: string;
         campaignId?: string;
+        type?: string;
         parentCampaignId?: string | null;
         childCampaignIds?: string[];
         rewardToken?: { address?: string; symbol?: string };
@@ -2379,6 +2380,318 @@ describe('MerklAprHandler', () => {
 
         expect(items).toEqual([]);
         expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('mainProtocolId=aave'))).toBe(false);
+    });
+
+    it('prefers FRONTIER_VAULT_FORWARDING over parent ERC20LOGPROCESSOR and ignores foreign forwarding opportunities', async () => {
+        fetchMock.mockImplementation((url: string) => {
+            const urlStr = String(url);
+            if (urlStr.includes('mainProtocolId=frontier')) return json([]);
+            if (urlStr.includes(`explorerAddress=${WRAPPER}`)) {
+                return json([
+                    opportunity({
+                        id: '12689339949518143796',
+                        type: 'ERC20LOGPROCESSOR',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 1_743_193,
+                    }),
+                    opportunity({
+                        id: '7548069324782325185',
+                        type: 'FRONTIER_VAULT_FORWARDING',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 2.2,
+                    }),
+                    opportunity({
+                        id: '13505080086890742949',
+                        type: 'BALANCER_SINGLETON_FORWARDING',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 7_309,
+                    }),
+                ]);
+            }
+            return json([
+                opportunity({
+                    id: '16304919407637138722',
+                    type: 'AAVE_NET_LENDING',
+                    explorerAddress: A_TOKEN,
+                    apr: 5.4,
+                }),
+            ]);
+        });
+
+        const items = await handler.calculateAprForPools([
+            pool({
+                tokens: [
+                    {
+                        address: WRAPPER,
+                        balanceUSD: 25,
+                        token: { symbol: 'waMonAUSD', underlyingTokenAddress: '0xunderlying' },
+                    },
+                    {
+                        address: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        balanceUSD: 75,
+                        token: { symbol: 'avUSD', underlyingTokenAddress: null },
+                    },
+                ],
+            }),
+        ]);
+
+        expect(items).toEqual([
+            expect.objectContaining({
+                id: 'pool-1-merkl-7548069324782325185',
+                title: 'waMonAUSD',
+            }),
+        ]);
+        expect(items[0].apr).toBeCloseTo(0.022 * 0.25);
+        expect(fetchMock.mock.calls.some((call) => String(call[0]).includes(`explorerAddress=${A_TOKEN}`))).toBe(false);
+    });
+
+    it('suppresses parent ERC20LOGPROCESSOR and Aave aToken fallback when a zero-APR FRONTIER_VAULT_FORWARDING opportunity exists', async () => {
+        fetchMock.mockImplementation((url: string) => {
+            const urlStr = String(url);
+            if (urlStr.includes('mainProtocolId=frontier')) return json([]);
+            if (urlStr.includes(`explorerAddress=${WRAPPER}`)) {
+                return json([
+                    opportunity({
+                        id: '6475572429881039277',
+                        type: 'ERC20LOGPROCESSOR',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 989,
+                    }),
+                    opportunity({
+                        id: '10116470043561274470',
+                        type: 'FRONTIER_VAULT_FORWARDING',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 0,
+                    }),
+                ]);
+            }
+            return json([
+                opportunity({
+                    id: '16304919407637138722',
+                    type: 'AAVE_NET_LENDING',
+                    explorerAddress: A_TOKEN,
+                    apr: 5.4,
+                }),
+            ]);
+        });
+
+        const items = await handler.calculateAprForPools([
+            pool({
+                tokens: [
+                    {
+                        address: WRAPPER,
+                        balanceUSD: 100,
+                        token: { symbol: 'waMonUSDT0', underlyingTokenAddress: '0xunderlying' },
+                    },
+                ],
+            }),
+        ]);
+
+        expect(items).toEqual([]);
+        expect(fetchMock.mock.calls.some((call) => String(call[0]).includes(`explorerAddress=${A_TOKEN}`))).toBe(false);
+    });
+
+    it('ignores foreign forwarding-only wrapper opportunities and falls back to Aave aToken', async () => {
+        fetchMock.mockImplementation((url: string) => {
+            const urlStr = String(url);
+            if (urlStr.includes('mainProtocolId=frontier')) return json([]);
+            if (urlStr.includes(`explorerAddress=${WRAPPER}`)) {
+                return json([
+                    opportunity({
+                        id: 'foreign-top-level',
+                        type: 'BALANCER_SINGLETON_FORWARDING',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 50,
+                    }),
+                ]);
+            }
+            if (urlStr.includes(`explorerAddress=${SECOND_MARKET_WRAPPER}`)) {
+                return json([
+                    opportunity({
+                        id: 'foreign-campaign-level',
+                        type: undefined,
+                        explorerAddress: SECOND_MARKET_WRAPPER,
+                        identifier: SECOND_MARKET_WRAPPER,
+                        apr: 60,
+                        campaigns: [
+                            {
+                                type: 'BALANCER_SINGLETON_FORWARDING',
+                                params: { whitelist: [] },
+                            },
+                        ],
+                    }),
+                ]);
+            }
+            if (urlStr.includes(`explorerAddress=${A_TOKEN}`)) {
+                return json([
+                    opportunity({
+                        id: 'aave-usdc-fallback',
+                        type: 'AAVE_NET_LENDING',
+                        explorerAddress: A_TOKEN,
+                        apr: 6,
+                        dailyRewards: 100,
+                        tvl: 100_000,
+                    }),
+                ]);
+            }
+            if (urlStr.includes(`explorerAddress=${SECOND_MARKET_A_TOKEN}`)) {
+                return json([
+                    opportunity({
+                        id: 'aave-weth-fallback',
+                        type: 'AAVE_NET_LENDING',
+                        explorerAddress: SECOND_MARKET_A_TOKEN,
+                        apr: 4,
+                        dailyRewards: 100,
+                        tvl: 100_000,
+                    }),
+                ]);
+            }
+            return json([]);
+        });
+
+        const items = await handler.calculateAprForPools([
+            pool({
+                tokens: [
+                    {
+                        address: WRAPPER,
+                        balanceUSD: 50,
+                        token: { symbol: 'waMonUSDC', underlyingTokenAddress: '0xunderlying' },
+                    },
+                    {
+                        address: SECOND_MARKET_WRAPPER,
+                        balanceUSD: 50,
+                        token: { symbol: 'waWETH', underlyingTokenAddress: '0xunderlying2' },
+                    },
+                ],
+            }),
+        ]);
+
+        expect(items).toHaveLength(2);
+        expect(items).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ id: 'pool-1-merkl-aave-usdc-fallback', apr: 0.03 }),
+                expect.objectContaining({ id: 'pool-1-merkl-aave-weth-fallback', apr: 0.02 }),
+            ]),
+        );
+    });
+
+    it('keeps ERC20LOGPROCESSOR direct token opportunities when no FRONTIER_VAULT_FORWARDING exists', async () => {
+        fetchMock.mockImplementation((url: string) => {
+            const urlStr = String(url);
+            if (urlStr.includes('mainProtocolId=frontier')) return json([]);
+            if (urlStr.includes(`explorerAddress=${WRAPPER}`)) {
+                return json([
+                    opportunity({
+                        id: '12276328578586548126',
+                        type: 'ERC20LOGPROCESSOR',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 1.07,
+                        campaigns: [
+                            {
+                                type: 'ERC20_MAPPING',
+                                rewardToken: { address: '0xD0fd2Cf7F6CEff4F96B1161F5E995D5843326154', symbol: 'nWMON' },
+                                params: { whitelist: [] },
+                            },
+                        ],
+                    }),
+                ]);
+            }
+            return json([]);
+        });
+
+        const items = await handler.calculateAprForPools([
+            pool({
+                tokens: [
+                    {
+                        address: WRAPPER,
+                        balanceUSD: 40,
+                        token: { symbol: 'wnUSDT0', underlyingTokenAddress: '0xunderlying' },
+                    },
+                    {
+                        address: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        balanceUSD: 60,
+                        token: { symbol: 'wnAUSD', underlyingTokenAddress: null },
+                    },
+                ],
+            }),
+        ]);
+
+        expect(items).toEqual([
+            expect.objectContaining({
+                id: 'pool-1-merkl-12276328578586548126',
+                title: 'wnUSDT0',
+                rewardTokenSymbol: 'nWMON',
+            }),
+        ]);
+        expect(items[0].apr).toBeCloseTo(0.0107 * 0.4);
+    });
+
+    it('ignores foreign forwarding or mismatched-chain opportunities without shadowing valid opportunities on the target token', async () => {
+        fetchMock.mockImplementation((url: string) => {
+            const urlStr = String(url);
+            if (urlStr.includes('mainProtocolId=frontier')) return json([]);
+            if (urlStr.includes(`explorerAddress=${WRAPPER}`)) {
+                return json([
+                    opportunity({
+                        id: 'wrong-chain-frontier-forwarding',
+                        type: 'FRONTIER_VAULT_FORWARDING',
+                        chainId: 1,
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 99,
+                    }),
+                    opportunity({
+                        id: 'wrong-explorer-frontier-forwarding',
+                        type: 'FRONTIER_VAULT_FORWARDING',
+                        explorerAddress: SECOND_MARKET_WRAPPER,
+                        identifier: SECOND_MARKET_WRAPPER,
+                        apr: 88,
+                    }),
+                    opportunity({
+                        id: 'foreign-forwarding',
+                        type: 'BALANCER_SINGLETON_FORWARDING',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 77,
+                    }),
+                    opportunity({
+                        id: 'valid-direct-opp',
+                        type: 'ERC20LOGPROCESSOR',
+                        explorerAddress: WRAPPER,
+                        identifier: WRAPPER,
+                        apr: 3,
+                    }),
+                ]);
+            }
+            return json([]);
+        });
+
+        const items = await handler.calculateAprForPools([
+            pool({
+                tokens: [
+                    {
+                        address: WRAPPER,
+                        balanceUSD: 100,
+                        token: { symbol: 'waMonUSDC', underlyingTokenAddress: '0xunderlying' },
+                    },
+                ],
+            }),
+        ]);
+
+        expect(items).toEqual([
+            expect.objectContaining({
+                id: 'pool-1-merkl-valid-direct-opp',
+                title: 'waMonUSDC',
+                apr: 0.03,
+            }),
+        ]);
     });
 
     it('rejects an empty pool list', async () => {
