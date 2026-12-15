@@ -82,7 +82,11 @@ const RULE_BY_QUERY = new Map<string, { maxAge: number; swr: number }>(
     CACHE_RULES.flatMap((rule) => rule.queries.map((query) => [query, { maxAge: rule.maxAge, swr: rule.swr }])),
 );
 
-export function collectRootFields(document: DocumentNode, operation: OperationDefinitionNode): string[] {
+export function collectRootFields(document: DocumentNode, operation: OperationDefinitionNode | undefined): string[] {
+    if (!operation?.selectionSet) {
+        return [];
+    }
+
     const fragments = new Map<string, FragmentDefinitionNode>();
     for (const definition of document.definitions) {
         if (definition.kind === Kind.FRAGMENT_DEFINITION) {
@@ -488,7 +492,8 @@ export function createApolloEdgePlugin(
             return {
                 async responseForOperation(requestContext) {
                     const currentTime = now();
-                    const rootFields = collectRootFields(requestContext.document, requestContext.operation);
+                    const operation = requestContext.operation;
+                    const rootFields = collectRootFields(requestContext.document, operation);
                     const swapQuoteCount = rootFields.filter((name) => name === 'sorGetSwapPaths').length;
                     const ip = clientIp(
                         requestContext.request.http?.headers,
@@ -518,11 +523,11 @@ export function createApolloEdgePlugin(
                         };
                     }
 
-                    if (!requestContext.queryHash) {
+                    if (!operation || !requestContext.queryHash) {
                         return null;
                     }
 
-                    const ttl = cacheTtlForOperation(requestContext.operation, rootFields);
+                    const ttl = cacheTtlForOperation(operation, rootFields);
                     if (!ttl) {
                         return null;
                     }
