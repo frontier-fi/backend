@@ -20,16 +20,6 @@ extend type Query {
         range: GqlTokenChartDataRange!
     ): [GqlHistoricalTokenPrice!]!
     """
-    Returns dynamic data of a set of tokens such as price, market cap, etc.
-    """
-    tokenGetTokensDynamicData(addresses: [String!]!, chain: GqlChain!): [GqlTokenDynamicData!]!
-        @deprecated(reason: "Removed without replacement")
-    """
-    Returns dynamic data of a token such as price, market cap, etc.
-    """
-    tokenGetTokenDynamicData(address: String!, chain: GqlChain!): GqlTokenDynamicData
-        @deprecated(reason: "Removed without replacement")
-    """
     Returns the price of a token priced in another token for a given range.
     """
     tokenGetRelativePriceChartData(
@@ -157,72 +147,6 @@ type GqlToken {
 }
 
 """
-Represents additional data for a token
-"""
-type GqlTokenDynamicData {
-    """
-    The unique identifier of the dynamic data
-    """
-    id: String!
-    """
-    The address of the token
-    """
-    tokenAddress: String!
-    """
-    The current price of the token
-    """
-    price: Float!
-    """
-    The all-time high price of the token
-    """
-    ath: Float!
-    """
-    The all-time low price of the token
-    """
-    atl: Float!
-    """
-    The market capitalization of the token
-    """
-    marketCap: String
-    """
-    The fully diluted valuation of the token
-    """
-    fdv: String
-    """
-    The highest price in the last 24 hours
-    """
-    high24h: Float!
-    """
-    The lowest price in the last 24 hours
-    """
-    low24h: Float!
-    """
-    The price change in the last 24 hours
-    """
-    priceChange24h: Float!
-    """
-    The percentage price change in the last 24 hours
-    """
-    priceChangePercent24h: Float!
-    """
-    The percentage price change in the last 7 days
-    """
-    priceChangePercent7d: Float
-    """
-    The percentage price change in the last 14 days
-    """
-    priceChangePercent14d: Float
-    """
-    The percentage price change in the last 30 days
-    """
-    priceChangePercent30d: Float
-    """
-    The timestamp when the data was last updated
-    """
-    updatedAt: String!
-}
-
-"""
 Represents a reviewed price rate provider entry keyed by chain and token address
 """
 type GqlTokenPriceRateProvider {
@@ -290,25 +214,6 @@ type GqlPriceRateProviderUpgradeableComponent {
     Indicates if the implementation of the component has been reviewed
     """
     implementationReviewed: String!
-}
-
-type GqlTokenDynamicData {
-    id: String!
-    tokenAddress: String!
-    price: Float!
-    ath: Float!
-    atl: Float!
-    marketCap: String
-    fdv: String
-    high24h: Float!
-    low24h: Float!
-    priceChange24h: Float!
-
-    priceChangePercent24h: Float!
-    priceChangePercent7d: Float
-    priceChangePercent14d: Float
-    priceChangePercent30d: Float
-    updatedAt: String!
 }
 
 enum GqlTokenChartDataRange {

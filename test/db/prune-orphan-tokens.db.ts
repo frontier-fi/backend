@@ -19,7 +19,7 @@ function loadMigrationStatements(): string[] {
     return raw
         .split(';')
         .map((statement) => statement.trim())
-        .filter((statement) => statement.length > 0);
+        .filter((statement) => statement.length > 0 && !statement.includes('"PrismaTokenDynamicData"'));
 }
 
 describe('prune_orphan_tokens_and_tokenlist_bloat migration', () => {
@@ -229,37 +229,8 @@ describe('prune_orphan_tokens_and_tokenlist_bloat migration', () => {
             },
         });
 
-        await prisma.prismaTokenDynamicData.createMany({
-            data: [
-                {
-                    tokenAddress: underlyingL2,
-                    chain: Chain.MONAD,
-                    coingeckoId: 'usd-coin',
-                    price: 1,
-                    ath: 1,
-                    atl: 1,
-                    high24h: 1,
-                    low24h: 1,
-                    priceChange24h: 0,
-                    priceChangePercent24h: 0,
-                },
-                {
-                    tokenAddress: orphanStandard,
-                    chain: Chain.MONAD,
-                    coingeckoId: 'orphan-coin',
-                    price: 2,
-                    ath: 2,
-                    atl: 2,
-                    high24h: 2,
-                    low24h: 2,
-                    priceChange24h: 0,
-                    priceChangePercent24h: 0,
-                },
-            ],
-        });
-
         const statements = loadMigrationStatements();
-        expect(statements.length).toBeGreaterThanOrEqual(4);
+        expect(statements.length).toBeGreaterThanOrEqual(3);
         for (const statement of statements) {
             await prisma.$executeRawUnsafe(statement);
         }
@@ -295,9 +266,8 @@ describe('prune_orphan_tokens_and_tokenlist_bloat migration', () => {
             [`${poolId}:BPT`, `${wrappedPoolToken}:ERC4626`, `${blockedToken}:BLOCKED_V3`].sort(),
         );
 
-        // Cascaded price rows for orphans and all stale dynamicData rows are removed
+        // Cascaded price rows for orphans are removed
         expect(await prisma.prismaTokenCurrentPrice.findMany({ where: { chain: Chain.MONAD } })).toHaveLength(1);
         expect(await prisma.prismaTokenPrice.count()).toBe(0);
-        expect(await prisma.prismaTokenDynamicData.count()).toBe(0);
     });
 });

@@ -21,7 +21,6 @@ model PrismaToken {
     excludedFromCoingecko Boolean           @default(false)
 
     currentPrice        PrismaTokenCurrentPrice?
-    dynamicData         PrismaTokenDynamicData?
     prices              PrismaTokenPrice[]
 
     types               PrismaTokenType[]
@@ -77,29 +76,6 @@ model PrismaTokenPrice {
 
     @@index([timestamp, chain])
     @@index([tokenAddress, chain])
-}
-
-model PrismaTokenDynamicData {
-    @@id([tokenAddress, chain])
-
-    coingeckoId         String
-    tokenAddress        String
-    token               PrismaToken         @relation(fields:[tokenAddress, chain], references: [address, chain], onDelete: Cascade)
-    chain               Chain
-    updatedAt           DateTime            @updatedAt
-
-    price               Float
-    ath                 Float
-    atl                 Float
-    marketCap           Float?
-    fdv                 Float?
-    high24h             Float
-    low24h              Float
-    priceChange24h      Float
-    priceChangePercent24h Float
-    priceChangePercent7d Float?
-    priceChangePercent14d Float?
-    priceChangePercent30d Float?
 }
 
 model PrismaTokenType {

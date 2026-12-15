@@ -59,11 +59,20 @@ describe('apolloEdgePlugin', () => {
 
         const run = async (
             query: string,
-            { variables, headers = [] }: { variables?: Record<string, unknown>; headers?: [string, string][] } = {},
+            {
+                operationName,
+                variables,
+                headers = [],
+            }: {
+                operationName?: string;
+                variables?: Record<string, unknown>;
+                headers?: [string, string][];
+            } = {},
         ) => {
             const response = await server.executeOperation(
                 {
                     query,
+                    operationName,
                     variables,
                     http: { method: 'POST', headers: new HeaderMap(headers), search: '', body: {} },
                 },
@@ -700,6 +709,39 @@ describe('apolloEdgePlugin', () => {
         expect(out3.data).toEqual({ sorGetSwapPaths: { returnAmount: '22' }, poolGetPoolsCount: 2 });
         expect(out3.headers.get('x-cache')).toBe('HIT');
         expect(quoteCalls).toBe(2);
+
+        await server.stop();
+    });
+
+    it('returns GraphQL operation resolution errors instead of 500 when operation is undefined and still rate-limits', async () => {
+        const { server, run } = await createTestServer(
+            { Query: { poolGetPoolsCount: () => 1 } },
+            { requestsPerIpBudget: 2, clientIpHeader: 'do-connecting-ip' },
+        );
+
+        const ipHeaders: [string, string][] = [['do-connecting-ip', '203.0.113.50']];
+
+        const unknownOp = await run('query A { poolGetPoolsCount }', {
+            operationName: 'R',
+            headers: ipHeaders,
+        });
+        expect(unknownOp.status).not.toBe(500);
+        expect(unknownOp.errors?.[0]?.extensions?.code).not.toBe('INTERNAL_SERVER_ERROR');
+        expect(unknownOp.errors?.[0]?.message).toContain('Unknown operation named "R"');
+
+        const missingOp = await run('query A { poolGetPoolsCount } query B { poolGetPoolsCount }', {
+            headers: ipHeaders,
+        });
+        expect(missingOp.status).not.toBe(500);
+        expect(missingOp.errors?.[0]?.extensions?.code).not.toBe('INTERNAL_SERVER_ERROR');
+        expect(missingOp.errors?.[0]?.message).toContain('Must provide operation name');
+
+        const rateLimited = await run('query A { poolGetPoolsCount }', {
+            operationName: 'R',
+            headers: ipHeaders,
+        });
+        expect(rateLimited.status).toBe(429);
+        expect(rateLimited.errors?.[0]?.extensions?.code).toBe('TOO_MANY_REQUESTS');
 
         await server.stop();
     });

@@ -6,7 +6,6 @@ const {
     mockTokenPriceFindMany,
     mockTokenPriceUpsert,
     mockTokenCurrentPriceUpsert,
-    mockTokenDynamicDataUpsert,
     mockTokenFindMany,
     mockTokenUpsert,
     mockTokenTypeUpsert,
@@ -62,9 +61,6 @@ vi.mock('../../../prisma/prisma-client', () => ({
         prismaTokenPrice: {
             findMany: mockTokenPriceFindMany,
             upsert: mockTokenPriceUpsert,
-        },
-        prismaTokenDynamicData: {
-            upsert: mockTokenDynamicDataUpsert,
         },
         prismaToken: {
             findMany: mockTokenFindMany,
