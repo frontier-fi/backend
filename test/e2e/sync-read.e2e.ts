@@ -101,8 +101,6 @@ it('reads an empty database', async () => {
             tokenGetTokens: unknown[];
             tokenGetCurrentPrices: unknown[];
             tokenGetHistoricalPrices: unknown[];
-            tokenGetTokenDynamicData: null;
-            tokenGetTokensDynamicData: unknown[];
             tokenGetRelativePriceChartData: unknown[];
             protocolMetricsChain: { chainId: string; poolCount: string; totalLiquidity: string };
             protocolMetricsAggregated: { poolCount: string; chains: { chainId: string }[] };
@@ -120,8 +118,6 @@ it('reads an empty database', async () => {
             tokenGetTokens(chains: [SEPOLIA]) { address symbol decimals chainId }
             tokenGetCurrentPrices(chains: [SEPOLIA]) { address price chain }
             tokenGetHistoricalPrices(addresses: ["${MISSING_POOL}"], chain: SEPOLIA, range: SEVEN_DAY) { address prices { price timestamp } }
-            tokenGetTokenDynamicData(address: "${MISSING_POOL}", chain: SEPOLIA) { tokenAddress price }
-            tokenGetTokensDynamicData(addresses: ["${MISSING_POOL}"], chain: SEPOLIA) { tokenAddress price }
             tokenGetRelativePriceChartData(tokenIn: "${MISSING_POOL}", tokenOut: "${VALID_CHECKSUM.toLowerCase()}", range: SEVEN_DAY, chain: SEPOLIA) { id timestamp price }
             protocolMetricsChain(chain: SEPOLIA) { chainId poolCount totalLiquidity numLiquidityProviders }
             protocolMetricsAggregated(chains: [SEPOLIA]) { poolCount totalLiquidity chains { chainId poolCount } }
@@ -143,8 +139,6 @@ it('reads an empty database', async () => {
     expect(empty.tokenGetTokens).toEqual([]);
     expect(empty.tokenGetCurrentPrices).toEqual([]);
     expect(empty.tokenGetHistoricalPrices).toEqual([]);
-    expect(empty.tokenGetTokenDynamicData).toBeNull();
-    expect(empty.tokenGetTokensDynamicData).toEqual([]);
     expect(empty.tokenGetRelativePriceChartData).toEqual([]);
     expect(empty.protocolMetricsChain.chainId).toBe('11155111');
     expect(Number(empty.protocolMetricsChain.poolCount)).toBe(0);
@@ -712,8 +706,6 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
             tokenGetCurrentPrices: { address: string; chain: string; price: number }[];
             tokenGetHistoricalPrices: { address: string; chain: string; prices: { price: number }[] }[];
             tokenGetRelativePriceChartData: { price: string }[];
-            tokenGetTokenDynamicData: { tokenAddress: string; price: number } | null;
-            tokenGetTokensDynamicData: { tokenAddress: string; price: number }[];
         }>(
             `
                 query ($tokenIn: String!, $tokenOut: String!) {
@@ -737,15 +729,6 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
                         timestamp
                         price
                     }
-                    tokenGetTokenDynamicData(address: $tokenIn, chain: SEPOLIA) {
-                        tokenAddress
-                        price
-                        updatedAt
-                    }
-                    tokenGetTokensDynamicData(addresses: [$tokenIn, $tokenOut], chain: SEPOLIA) {
-                        tokenAddress
-                        price
-                    }
                 }
             `,
             { variables: { tokenIn: quoteTokenIn, tokenOut: quoteTokenOut } },
@@ -761,11 +744,6 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
     }
     expect(Array.isArray(current.tokenGetHistoricalPrices)).toBe(true);
     expect(Array.isArray(current.tokenGetRelativePriceChartData)).toBe(true);
-    expect(Array.isArray(current.tokenGetTokensDynamicData)).toBe(true);
-    if (current.tokenGetTokenDynamicData) {
-        expect(current.tokenGetTokenDynamicData.tokenAddress).toBe(quoteTokenIn);
-        expect(Number.isFinite(current.tokenGetTokenDynamicData.price)).toBe(true);
-    }
 
     await runJob('update-liquidity-for-inactive-pools');
     await runJob('sync-snapshots');

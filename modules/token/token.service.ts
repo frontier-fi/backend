@@ -7,7 +7,6 @@ import {
     PrismaPriceRateProviderData,
     PrismaToken,
     PrismaTokenCurrentPrice,
-    PrismaTokenDynamicData,
     PrismaTokenPrice,
     PrismaTokenTypeOption,
 } from '@prisma/client';
@@ -419,48 +418,6 @@ export class TokenService {
 
     public getPriceForToken(tokenPrices: PrismaTokenCurrentPrice[], tokenAddress: string, chain: Chain): number {
         return this.tokenPriceService.getPriceForToken(tokenPrices, tokenAddress, chain);
-    }
-
-    public async getTokenDynamicData(tokenAddress: string, chain: Chain): Promise<PrismaTokenDynamicData | null> {
-        const token = await prisma.prismaToken.findUnique({
-            where: {
-                address_chain: {
-                    address: normalizeAddress(tokenAddress),
-                    chain: chain,
-                },
-            },
-            include: {
-                dynamicData: true,
-            },
-        });
-
-        if (token) {
-            return token.dynamicData;
-        }
-
-        return null;
-    }
-
-    public async getTokensDynamicData(tokenAddresses: string[], chain: Chain): Promise<PrismaTokenDynamicData[]> {
-        const tokens = await prisma.prismaToken.findMany({
-            where: {
-                address: { in: tokenAddresses.map((address) => normalizeAddress(address)) },
-                chain: chain,
-            },
-            include: {
-                dynamicData: true,
-            },
-        });
-
-        // why doesn't this work with map??
-        const dynamicData: PrismaTokenDynamicData[] = [];
-        for (const token of tokens) {
-            if (token.dynamicData) {
-                dynamicData.push(token.dynamicData);
-            }
-        }
-
-        return dynamicData;
     }
 
     public async getTokenPricesForRange(

@@ -106,4 +106,28 @@ describe('TokenPriceService raw SQL against PostgreSQL', () => {
         });
         expect(remaining.map((r) => r.timestamp)).toEqual([oldMidnight, recentMidday]);
     });
+
+    it('preserves >2 decimal places and sub-cent values for getTokenPricesForRange(ALL)', async () => {
+        const todayMidnight = Math.floor(Date.now() / 1000 / 86400) * 86400;
+        const day = todayMidnight - 5 * 86400;
+
+        await prisma.prismaTokenPrice.createMany({
+            data: [
+                priceRow(tokenIn, day, 1.1759919),
+                priceRow(tokenIn, day + 12 * 3600, 1.1759921),
+                priceRow(tokenOut, day, 0.00042),
+            ],
+        });
+
+        const all = await service.getTokenPricesForRange([tokenIn, tokenOut], 'ALL', Chain.SEPOLIA);
+        expect(all).toHaveLength(2);
+
+        const tokenInRecord = all.find((r) => r.tokenAddress === tokenIn);
+        const tokenOutRecord = all.find((r) => r.tokenAddress === tokenOut);
+
+        expect(typeof tokenInRecord?.price).toBe('number');
+        expect(tokenInRecord?.price).toBeCloseTo(1.175992, 6);
+        expect(typeof tokenOutRecord?.price).toBe('number');
+        expect(tokenOutRecord?.price).toBeCloseTo(0.00042, 6);
+    });
 });
