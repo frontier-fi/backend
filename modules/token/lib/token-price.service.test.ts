@@ -78,3 +78,71 @@ describe('TokenPriceService.getRelativeDataForRange', () => {
         );
     });
 });
+
+describe('TokenPriceService.getTokenPricesForRange', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('preserves full floating-point and sub-cent precision without SQL rounding for range ALL', async () => {
+        const usd3Address = '0x056b269eb1f75477a8666ae8c7fe01b64dd55ecc';
+        const microTokenAddress = '0x00000000000000000000000000000000000000cc';
+        const dayTs = Date.parse('2026-12-14T00:00:00Z') / 1000;
+
+        const findMany = vi.spyOn(prisma.prismaTokenPrice, 'findMany');
+        const queryRaw = vi.spyOn(prisma, '$queryRaw').mockResolvedValue([
+            {
+                tokenAddress: usd3Address,
+                chain: Chain.MAINNET,
+                daily_timestamp: dayTs,
+                price: 1.175992,
+            },
+            {
+                tokenAddress: microTokenAddress,
+                chain: Chain.MAINNET,
+                daily_timestamp: dayTs,
+                price: 0.00042,
+            },
+        ]);
+
+        const service = new TokenPriceService();
+        const records = await service.getTokenPricesForRange([usd3Address, microTokenAddress], 'ALL', Chain.MAINNET);
+
+        expect(findMany).not.toHaveBeenCalled();
+        expect(queryRaw).toHaveBeenCalledTimes(1);
+
+        const sql = (queryRaw.mock.calls[0][0] as TemplateStringsArray).join(' ');
+        expect(sql).toContain('AVG(price)::DOUBLE PRECISION AS price');
+        expect(sql).not.toMatch(/ROUND\s*\(/i);
+        expect(queryRaw.mock.calls[0].slice(1)).toEqual([[usd3Address, microTokenAddress], Chain.MAINNET]);
+
+        expect(records).toEqual([
+            {
+                tokenAddress: usd3Address,
+                chain: Chain.MAINNET,
+                daily_timestamp: dayTs,
+                timestamp: dayTs,
+                updatedAt: new Date(dayTs * 1000),
+                updatedBy: '',
+                price: 1.175992,
+                low: 1.175992,
+                high: 1.175992,
+                open: 1.175992,
+                close: 1.175992,
+            },
+            {
+                tokenAddress: microTokenAddress,
+                chain: Chain.MAINNET,
+                daily_timestamp: dayTs,
+                timestamp: dayTs,
+                updatedAt: new Date(dayTs * 1000),
+                updatedBy: '',
+                price: 0.00042,
+                low: 0.00042,
+                high: 0.00042,
+                open: 0.00042,
+                close: 0.00042,
+            },
+        ]);
+    });
+});

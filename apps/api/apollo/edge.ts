@@ -48,7 +48,7 @@ export const CACHE_RULES: readonly CacheRule[] = [
     },
     {
         description: 'Prices',
-        queries: ['tokenGetCurrentPrices', 'tokenGetTokenDynamicData', 'tokenGetTokensDynamicData'],
+        queries: ['tokenGetCurrentPrices'],
         maxAge: 30,
         swr: 60,
     },

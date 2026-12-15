@@ -375,3 +375,57 @@ describe('normalizeCoingeckoLogoUri', () => {
         expect(normalizeCoingeckoLogoUri(null)).toBeUndefined();
     });
 });
+
+describe('CoingeckoDataService price precision', () => {
+    let previousCoingeckoKey: string | undefined;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        previousCoingeckoKey = env.COINGECKO_API_KEY;
+        env.COINGECKO_API_KEY = '';
+    });
+
+    afterEach(() => {
+        env.COINGECKO_API_KEY = previousCoingeckoKey;
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('requests precision=full on /coins/markets and preserves unrounded multi-decimal and sub-cent prices', async () => {
+        const fetchSpy = vi.fn(async (_url: string) => ({
+            ok: true,
+            status: 200,
+            json: async () => [
+                {
+                    id: '3jane-usd3',
+                    current_price: 1.175991907356373,
+                    last_updated: '2026-12-15T09:24:56.000Z',
+                },
+                {
+                    id: 'wrapped-bitcoin',
+                    current_price: 44614.718248295394,
+                    last_updated: '2026-12-15T09:24:56.000Z',
+                },
+                {
+                    id: 'micro-token',
+                    current_price: 0.00042159,
+                    last_updated: '2026-12-15T09:24:56.000Z',
+                },
+            ],
+        }));
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const service = new CoingeckoDataService();
+        const data = await service.getMarketDataForTokenIds(['3jane-usd3', 'wrapped-bitcoin', 'micro-token']);
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const requestedUrl = new URL(fetchSpy.mock.calls[0][0]);
+        expect(requestedUrl.pathname).toBe('/api/v3/coins/markets');
+        expect(requestedUrl.searchParams.get('precision')).toBe('full');
+        expect(requestedUrl.searchParams.has('price_change_percentage')).toBe(false);
+
+        expect(data.find((item) => item.id === '3jane-usd3')?.current_price).toBe(1.175991907356373);
+        expect(data.find((item) => item.id === 'wrapped-bitcoin')?.current_price).toBe(44614.718248295394);
+        expect(data.find((item) => item.id === 'micro-token')?.current_price).toBe(0.00042159);
+    });
+});
