@@ -96,6 +96,16 @@ export const syncBptBalancesFromRpc = async (
               )
             : {};
 
+    // multicallViem omits failed calls, so never checkpoint a block range with an unread holder.
+    const missingBalance = balancesToFetch.find(
+        ({ poolAddress, userAddress }) => balances[`${poolAddress}-${userAddress}`] === undefined,
+    );
+    if (missingBalance) {
+        throw new Error(
+            `Failed to read BPT balance for ${missingBalance.poolAddress}-${missingBalance.userAddress} on ${chain}`,
+        );
+    }
+
     const poolShares = Object.keys(balances).map((id) => {
         const [tokenAddress, userAddress] = id.toLowerCase().split('-');
         const poolId = poolsMap[tokenAddress];
