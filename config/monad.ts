@@ -56,6 +56,12 @@ export default <NetworkData>{
         minWrapAmount: 10000n,
     },
     hooks: {},
+    rateProviderFactories: {
+        '0x138D9E0d0Cc4906C4cD865b38c9340A5CeDD9850': 'CHAINLINK',
+        '0xb0334C5287Bfb15A8C9464898CDB0248ED176332': 'ERC4626',
+        '0x8942C1e1e0D48E14EFBa4cc48d2E3584116e367f': 'COMBINED',
+        '0xD2d6f1006Dd97e4b6194e9Dcd2181a97B4B7be84': 'DYNAMIC',
+    },
     // Multicall3 from https://github.com/mds1/multicall deployments.json.
     multicall3: '0xcA11bde05977b3631167028862bE2a173976CA11',
     aprHandlers: {

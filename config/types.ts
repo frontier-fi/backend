@@ -1,5 +1,5 @@
 import type { Chain } from '@prisma/client';
-import type { GqlChain, GqlHookType } from '../apps/api/gql/generated-schema';
+import type { GqlChain, GqlHookType, GqlPriceRateProviderType } from '../apps/api/gql/generated-schema';
 import { AprHandlerConfigs } from '../modules/aprs/handlers/types';
 
 export interface WorkerJob {
@@ -47,6 +47,7 @@ export interface NetworkData {
         minWrapAmount: bigint;
     };
     hooks?: Record<string, GqlHookType>;
+    rateProviderFactories?: Record<string, GqlPriceRateProviderType>;
     multicall3: string;
     aprHandlers: AprHandlerConfigs;
     workerJobs: WorkerJob[];
