@@ -165,6 +165,19 @@ type GqlTokenPriceRateProvider {
 }
 
 """
+Classification of a price rate provider derived from its (chain, factory) deployment provenance
+"""
+enum GqlPriceRateProviderType {
+    CHAINLINK
+    ERC4626
+    AAVE_MARKET_RATE_TRANSFORMER
+    CONSTANT
+    COMBINED
+    DYNAMIC
+    UNKNOWN
+}
+
+"""
 Represents the data of a price rate provider
 """
 type GqlPriceRateProviderData {
@@ -196,6 +209,10 @@ type GqlPriceRateProviderData {
     The factory used to create the price rate provider, if applicable
     """
     factory: String
+    """
+    Classification derived from (chain, factory)
+    """
+    type: GqlPriceRateProviderType!
     """
     Upgradeable components of the price rate provider
     """

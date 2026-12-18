@@ -56,6 +56,14 @@ export default <NetworkData>{
         minWrapAmount: 10000n,
     },
     hooks: {},
+    rateProviderFactories: {
+        '0x0A973B6DB16C2ded41dC91691Cc347BEb0e2442B': 'CHAINLINK',
+        '0xEfD3aF73d3359014f3B864d37AC672A6d3D7ff1A': 'ERC4626',
+        '0x4E185b1502Fea7a06B63fDdA6de38F92C9528566': 'AAVE_MARKET_RATE_TRANSFORMER',
+        '0xc0555b555857AAf2b5b28601eaAcFba2F8BBFB09': 'CONSTANT',
+        '0x40B48e1eB72c62f7201B4C2621Df7D822CCB9944': 'COMBINED',
+        '0xD2d6f1006Dd97e4b6194e9Dcd2181a97B4B7be84': 'DYNAMIC',
+    },
     // Multicall3 from https://github.com/mds1/multicall deployments.json.
     multicall3: '0xcA11bde05977b3631167028862bE2a173976CA11',
     aprHandlers: {

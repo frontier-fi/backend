@@ -26,6 +26,7 @@ import { GraphQLError } from 'graphql';
 import { mapPoolToken, enrichWithErc4626Data, mapAprItems } from './pool-gql-mapper-helper';
 import { ContentController } from '../../content/content-controller';
 import { validateNonNegativeFloat, validatePagination, validateTimestampRange } from '../../common/query-validation';
+import { mapPriceRateProviderData, mapUnreviewedPriceRateProviderData } from '../../token/lib/rate-provider-data';
 
 const isToken = (text: string) => text.match(/^0x[0-9a-fA-F]{40}$/);
 const isPoolId = (text: string) => isToken(text) || text.match(/^0x[0-9a-fA-F]{64}$/);
@@ -72,27 +73,9 @@ export class PoolGqlLoaderService {
                     },
                 });
                 if (rateproviderData) {
-                    token.priceRateProviderData = {
-                        ...rateproviderData,
-                        warnings: rateproviderData.warnings?.split(',').filter(Boolean) || [],
-                        upgradeableComponents:
-                            (rateproviderData.upgradableComponents as {
-                                implementationReviewed: string;
-                                entryPoint: string;
-                            }[]) || [],
-                        address: rateproviderData.rateProviderAddress,
-                        reviewFile: rateproviderData.reviewUrl,
-                    };
+                    token.priceRateProviderData = mapPriceRateProviderData(rateproviderData);
                 } else {
-                    token.priceRateProviderData = {
-                        address: token.priceRateProvider,
-                        reviewed: false,
-                        name: null,
-                        summary: 'unsafe',
-                        reviewFile: null,
-                        warnings: [],
-                        upgradeableComponents: [],
-                    };
+                    token.priceRateProviderData = mapUnreviewedPriceRateProviderData(token.priceRateProvider);
                 }
             }
             if (token.hasNestedPool) {
@@ -107,27 +90,11 @@ export class PoolGqlLoaderService {
                             },
                         });
                         if (rateproviderData) {
-                            nestedToken.priceRateProviderData = {
-                                ...rateproviderData,
-                                warnings: rateproviderData.warnings?.split(',').filter(Boolean) || [],
-                                upgradeableComponents:
-                                    (rateproviderData.upgradableComponents as {
-                                        implementationReviewed: string;
-                                        entryPoint: string;
-                                    }[]) || [],
-                                address: rateproviderData.rateProviderAddress,
-                                reviewFile: rateproviderData.reviewUrl,
-                            };
+                            nestedToken.priceRateProviderData = mapPriceRateProviderData(rateproviderData);
                         } else {
-                            nestedToken.priceRateProviderData = {
-                                address: nestedToken.priceRateProvider,
-                                reviewed: false,
-                                name: null,
-                                summary: 'unsafe',
-                                reviewFile: null,
-                                warnings: [],
-                                upgradeableComponents: [],
-                            };
+                            nestedToken.priceRateProviderData = mapUnreviewedPriceRateProviderData(
+                                nestedToken.priceRateProvider,
+                            );
                         }
                     }
                 }

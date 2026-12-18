@@ -214,6 +214,8 @@ describe('PoolGqlLoaderService', () => {
             summary: 'unsafe',
             reviewFile: null,
             warnings: [],
+            factory: null,
+            type: 'UNKNOWN',
             upgradeableComponents: [],
         });
 
@@ -238,6 +240,45 @@ describe('PoolGqlLoaderService', () => {
             summary: 'unsafe',
             reviewFile: null,
             warnings: [],
+            factory: null,
+            type: 'UNKNOWN',
+            upgradeableComponents: [],
+        });
+
+        // Reviewed rate provider with known factory classifies type from (chain, factory)
+        vi.spyOn(prisma.prismaPriceRateProviderData, 'findUnique').mockResolvedValue({
+            chain: Chain.MONAD,
+            rateProviderAddress: '0xd44ee0eeb93db6bcc2eab1a726ad9932c58c0d8d',
+            tokenAddress: '0xe7e553cd128f0011777323a0b44a7b96ea1cb540',
+            reviewed: true,
+            name: 'DynamicWrappedSP500xStockRateProvider',
+            summary: 'safe',
+            reviewUrl: './DynamicWrappedSP500xStockRateProviderReview0737.md',
+            warnings: 'market-rate',
+            factory: '0xd2d6f1006dd97e4b6194e9dcd2181a97b4b7be84',
+            upgradableComponents: [],
+        } as any);
+        const reviewedPoolMock: any = {
+            id: '0xpool3',
+            chain: Chain.MONAD,
+            poolTokens: [
+                {
+                    address: '0xe7e553cd128f0011777323a0b44a7b96ea1cb540',
+                    priceRateProvider: '0xD44eE0eEb93Db6bCc2EAB1a726aD9932c58c0D8D',
+                    hasNestedPool: false,
+                },
+            ],
+        };
+        await (loader as any).enrichWithRateproviderData(reviewedPoolMock);
+        expect(reviewedPoolMock.poolTokens[0].priceRateProviderData).toEqual({
+            address: '0xd44ee0eeb93db6bcc2eab1a726ad9932c58c0d8d',
+            reviewed: true,
+            name: 'DynamicWrappedSP500xStockRateProvider',
+            summary: 'safe',
+            reviewFile: './DynamicWrappedSP500xStockRateProviderReview0737.md',
+            warnings: ['market-rate'],
+            factory: '0xd2d6f1006dd97e4b6194e9dcd2181a97b4b7be84',
+            type: 'DYNAMIC',
             upgradeableComponents: [],
         });
     });

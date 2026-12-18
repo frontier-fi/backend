@@ -13,6 +13,7 @@ import { mapHookToGqlHook } from '../../sources/transformers';
 import { chainToChainId } from '../../../config/chain-id-to-chain';
 import { zeroAddress } from 'viem';
 import { validateNonNegativeFloat, validatePagination, validateTimestampRange } from '../../common/query-validation';
+import { mapPriceRateProviderData, mapUnreviewedPriceRateProviderData } from '../../token/lib/rate-provider-data';
 
 const aggregatorPrismaValidator = Prisma.validator<Prisma.PrismaPoolDefaultArgs>()({
     include: {
@@ -402,26 +403,8 @@ export class PoolAggregatorLoader {
                     priceRateProvider: token.priceRateProvider,
                     priceRateProviderData: hasRateProvider
                         ? rateProviderData
-                            ? {
-                                  ...rateProviderData,
-                                  warnings: rateProviderData.warnings?.split(',').filter(Boolean) || [],
-                                  upgradeableComponents:
-                                      (rateProviderData.upgradableComponents as {
-                                          implementationReviewed: string;
-                                          entryPoint: string;
-                                      }[]) || [],
-                                  address: rateProviderData.rateProviderAddress,
-                                  reviewFile: rateProviderData.reviewUrl,
-                              }
-                            : {
-                                  address: token.priceRateProvider!,
-                                  reviewed: false,
-                                  name: null,
-                                  summary: 'unsafe',
-                                  reviewFile: null,
-                                  warnings: [],
-                                  upgradeableComponents: [],
-                              }
+                            ? mapPriceRateProviderData(rateProviderData)
+                            : mapUnreviewedPriceRateProviderData(token.priceRateProvider!)
                         : undefined,
                     maxDeposit: token.token.maxDeposit === '0' ? undefined : token.token.maxDeposit,
                     maxWithdraw: token.token.maxWithdraw === '0' ? undefined : token.token.maxWithdraw,
