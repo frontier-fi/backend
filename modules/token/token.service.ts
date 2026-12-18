@@ -4,7 +4,6 @@ import { TokenPriceService } from './lib/token-price.service';
 import {
     Chain,
     Prisma,
-    PrismaPriceRateProviderData,
     PrismaToken,
     PrismaTokenCurrentPrice,
     PrismaTokenPrice,
@@ -26,6 +25,7 @@ import config from '../../config';
 import { addressesMatch, normalizeAddress } from '../web3/addresses';
 import { BoundedLruCache } from '../common/bounded-cache';
 import { stableStringify } from '../common/stable-stringify';
+import { mapPriceRateProviderData } from './lib/rate-provider-data';
 
 const TOKEN_PRICES_CACHE_KEY = `token:prices:current`;
 const TOKEN_PRICES_24H_AGO_CACHE_KEY = `token:prices:24h-ago`;
@@ -36,22 +36,6 @@ const ERC4626_REVIEW_DATA_CACHE_KEY = `erc4626:review-data`;
 const TOKEN_DEFINITIONS_TTL_MS = 30 * 1000;
 const TOKEN_DEFINITIONS_MAX_ENTRIES = 64;
 const TOKEN_DEFINITIONS_MAX_BYTES = 8 * 1024 * 1024;
-
-function mapPriceRateProviderData(provider: PrismaPriceRateProviderData): GqlPriceRateProviderData {
-    return {
-        address: provider.rateProviderAddress,
-        reviewed: provider.reviewed,
-        name: provider.name,
-        summary: provider.summary,
-        reviewFile: provider.reviewUrl,
-        warnings: provider.warnings?.split(',').filter(Boolean) || [],
-        upgradeableComponents:
-            (provider.upgradableComponents as {
-                implementationReviewed: string;
-                entryPoint: string;
-            }[]) || [],
-    };
-}
 
 export class TokenService {
     cache: CacheClass<string, any>;

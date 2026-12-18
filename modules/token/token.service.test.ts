@@ -282,6 +282,7 @@ describe('TokenService single-flight and cache consolidation', () => {
                 summary: 'safe',
                 reviewUrl: 'reviews/SavingsUSDSRateProvider.md',
                 warnings: 'market-rate,upgradeable',
+                factory: '0xfc541f8d8c5e907e236c8931f0df9f58e0c259ec',
                 upgradableComponents: [{ entryPoint: '0xproxy', implementationReviewed: 'yes' }],
             },
             {
@@ -293,6 +294,7 @@ describe('TokenService single-flight and cache consolidation', () => {
                 summary: 'safe',
                 reviewUrl: 'reviews/ShMonadRateProvider.md',
                 warnings: '',
+                factory: '0xd2d6f1006dd97e4b6194e9dcd2181a97b4b7be84',
                 upgradableComponents: null,
             },
         ];
@@ -325,6 +327,8 @@ describe('TokenService single-flight and cache consolidation', () => {
                     summary: 'safe',
                     reviewFile: 'reviews/SavingsUSDSRateProvider.md',
                     warnings: ['market-rate', 'upgradeable'],
+                    factory: '0xfc541f8d8c5e907e236c8931f0df9f58e0c259ec',
+                    type: 'ERC4626',
                     upgradeableComponents: [{ entryPoint: '0xproxy', implementationReviewed: 'yes' }],
                 },
             },
@@ -340,6 +344,8 @@ describe('TokenService single-flight and cache consolidation', () => {
                     summary: 'safe',
                     reviewFile: 'reviews/ShMonadRateProvider.md',
                     warnings: [],
+                    factory: '0xd2d6f1006dd97e4b6194e9dcd2181a97b4b7be84',
+                    type: 'DYNAMIC',
                     upgradeableComponents: [],
                 },
             },
@@ -368,6 +374,7 @@ describe('TokenService single-flight and cache consolidation', () => {
                 summary: 'safe',
                 reviewUrl: null,
                 warnings: null,
+                factory: null,
                 upgradableComponents: null,
             },
         ];

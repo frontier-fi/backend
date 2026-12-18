@@ -109,6 +109,7 @@ model PrismaPriceRateProviderData {
     summary             String?
     reviewUrl           String?
     warnings            String?
+    factory             String?
     upgradableComponents Json?
 
     @@index([tokenAddress])

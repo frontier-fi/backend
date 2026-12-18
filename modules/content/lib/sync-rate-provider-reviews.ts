@@ -18,15 +18,31 @@ export const syncRateProviderReviews = async (): Promise<void> => {
             continue;
         }
         try {
+            const rateProviderAddress = normalizeAddress(item.rateProviderAddress);
+            let factory: string | null = null;
+            const rawFactory = item.factory?.trim();
+            if (rawFactory) {
+                try {
+                    factory = normalizeAddress(rawFactory);
+                } catch {
+                    logger.warn('Ignoring invalid rate provider factory address', {
+                        chain: item.chain,
+                        rateProviderAddress,
+                        factory: rawFactory,
+                    });
+                }
+            }
+
             data.push({
                 reviewed: true,
                 name: item.name,
                 chain: item.chain,
                 summary: item.summary,
                 tokenAddress: normalizeAddress(item.asset),
-                rateProviderAddress: normalizeAddress(item.rateProviderAddress),
+                rateProviderAddress,
                 reviewUrl: item.review,
                 warnings: (item.warnings ?? []).join(','),
+                factory,
                 upgradableComponents: (item.upgradeableComponents ?? []).map((component) => ({
                     entryPoint: component.entrypoint,
                     implementationReviewed: component.implementationReviewed,
@@ -55,7 +71,7 @@ interface RateProviderReview {
             summary: string;
             review: string;
             warnings: string[];
-            factory: string;
+            factory?: string | null;
             upgradeableComponents: {
                 entrypoint: string;
                 implementationReviewed: string;
