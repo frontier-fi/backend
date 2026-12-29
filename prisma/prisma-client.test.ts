@@ -45,13 +45,13 @@ describe('withDefaultConnectionParams', () => {
         expect(url.searchParams.get('pool_timeout')).toBe('20');
     });
 
-    it('defaults sor instances to connection_limit=2', () => {
+    it('defaults sor instances to connection_limit=4', () => {
         delete process.env.WORKER;
         delete process.env.SCHEDULER;
         process.env.SOR_INSTANCE = 'true';
 
         const url = new URL(withDefaultConnectionParams(BASE_URL));
-        expect(url.searchParams.get('connection_limit')).toBe('2');
+        expect(url.searchParams.get('connection_limit')).toBe('4');
         expect(url.searchParams.get('pool_timeout')).toBe('20');
     });
 

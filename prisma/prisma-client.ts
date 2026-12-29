@@ -5,7 +5,10 @@ function defaultConnectionLimit(): number {
     if (process.env.WORKER === 'true') {
         return 6;
     }
-    if (process.env.SCHEDULER === 'true' || process.env.SOR_INSTANCE === 'true') {
+    if (process.env.SOR_INSTANCE === 'true') {
+        return 4;
+    }
+    if (process.env.SCHEDULER === 'true') {
         return 2;
     }
     return 5;
